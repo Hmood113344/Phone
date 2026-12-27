@@ -1,7 +1,7 @@
 {
   "name": "flash-phone",
-  "version": "2.0.0",
-  "main": "phone_2.js",
+  "version": "3.0.0",
+  "main": "phone_3.js",
   "scripts": {
     "start": "node phone.js"
   },
