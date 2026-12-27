@@ -7490,6 +7490,8 @@ function bankSignToken(payload) {
     return body + "." + crypto.createHmac("sha256", bankKey()).update(body).digest("base64url");
 }
 // زر «بنك فلاش»: يرجّع رابط دخول موقّع (يعيش دقيقة وينستخدم مرة وحدة)
+// الجوال يسأل: هل صاحب هذي الجلسة من كبار المسؤولين؟
+app.get("/ph-boss", (req, res) => res.json({ boss: !!(req.isAuthenticated && req.isAuthenticated() && (isSeniorAdmin(req.user.id) || isOwnerUid(req.user.id))) }));
 app.get("/api/bank/sso", ensureAuth, async (req, res) => {
     try {
         if (!bankKey()) return res.status(503).json({ error: "البنك غير مربوط بعد — لازم تضبط INTERNAL_API_KEY على فلاش والبنك" });
