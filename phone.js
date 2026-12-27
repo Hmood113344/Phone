@@ -7,6 +7,7 @@ const CONFIG = {
   FLASH_URL: process.env.FLASH_URL || "https://flash-gpeb.onrender.com",
   ALERT_CODE: process.env.ALERT_CODE || "", // فاضي = الإنذار مقفل
   ADMIN_CODE: process.env.ADMIN_CODE || "", // فاضي = لوحة المسؤولين مقفلة
+  ADMIN_CIVILS: String(process.env.ADMIN_CIVILS || "").split(",").map(x => x.trim()).filter(Boolean), // أرقام المدني للمسؤولين
   PORT: process.env.PORT || 7800,
 };
 if (!CONFIG.MONGO_URI) { console.error("❌ ضيف المتغير MONGO_URI في الاستضافة"); process.exit(1); }
@@ -26,7 +27,8 @@ async function auth(q, r, next) {
   if (q.me && q.me.banned) return r.status(403).json({ error: "حسابك موقوف من الإدارة" });
   q.me ? next() : r.status(401).json({ error: "سجّل من جديد" });
 }
-app.get("/api/me", auth, (q, r) => r.json(q.me));
+const isBoss = u => !!u && CONFIG.ADMIN_CIVILS.includes(u.civil);
+app.get("/api/me", auth, (q, r) => r.json({ ...q.me, admin: isBoss(q.me), hidePanel: CONFIG.ADMIN_CIVILS.length > 0 && !isBoss(q.me) }));
 app.post("/api/name", auth, wrap(async (q, r) => {
   const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسم" });
   await col("users").updateOne({ _id: q.me._id }, { $set: { name } }); r.json({ ok: 1 });
@@ -45,7 +47,8 @@ app.get("/api/cfg", auth, wrap(async (q, r) => r.json(await getCfg())));
 let fails = 0; setInterval(() => fails = 0, 60000);
 app.post("/api/admin", wrap(async (q, r) => {
   const { code, act, id, v } = q.body;
-  if (!CONFIG.ADMIN_CODE || fails > 10 || code !== CONFIG.ADMIN_CODE) { fails++; return r.status(403).json({ error: "الكود غلط أو ADMIN_CODE ناقص" }); }
+  const boss = isBoss(await col("users").findOne({ key: String(q.get("x-key") || ""), banned: { $ne: true } }));
+  if (!boss && (!CONFIG.ADMIN_CODE || fails > 10 || code !== CONFIG.ADMIN_CODE)) { fails++; return r.status(403).json({ error: "الكود غلط أو ADMIN_CODE ناقص" }); }
   if (act === "apps") return r.json(await getCfg());
   if ((act === "sold" || act === "locked") && typeof id === "string") await col("cfg").updateOne({ _id: "apps" }, { [v ? "$addToSet" : "$pull"]: { [act]: id } }, { upsert: true });
   if (act === "users") return r.json(await col("users").find({}, { projection: { name: 1, civil: 1, bal: 1, banned: 1 } }).limit(500).toArray());
@@ -136,7 +139,7 @@ function client() {
   };
   const toast = m => { const t = $("#toast"); t.textContent = m; t.className = "on"; setTimeout(() => t.className = "", 2500); };
   const stop = () => { clearInterval(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
-  const open = (title, html) => { stop(); $("#win").className = "on"; $("#title").textContent = title; $("#body").innerHTML = html; };
+  const open = (title, html) => { stop(); $("#win").className = "on"; $("#title").textContent = title; $("#win").dataset.app = title; $("#body").innerHTML = html; };
   const close = () => { stop(); $("#win").className = ""; };
   const form = (title, fields, okText) => new Promise(done => {
     const m = $("#modal");
@@ -186,7 +189,7 @@ function client() {
   async function photos() {
     open("الصور", `<div class="grid3" id="ph"></div>`);
     const q = (await db()).transaction("p").objectStore("p").getAll();
-    q.onsuccess = () => { if ($("#ph")) $("#ph").innerHTML = q.result.reverse().map(d => `<a href="${d}" download="flash.jpg"><img src="${d}"></a>`).join("") || "<p class='dim'>صوّر أول صورة</p>"; };
+    q.onsuccess = () => { if ($("#ph")) $("#ph").innerHTML = q.result.reverse().map(d => `<img src="${d}">`).join("") || "<p class='dim'>صوّر أول صورة</p>"; document.querySelectorAll("#ph img").forEach(i => i.onclick = () => { const v = $("#story"); v.innerHTML = `<b>✕ إغلاق</b><img src="${i.src}"><a href="${i.src}" download="flash.jpg">⬇ تنزيل</a>`; v.className = "on"; v.firstChild.onclick = () => v.className = ""; v.onclick = null; }); };
   }
   async function contacts() {
     const a = await api("users");
@@ -195,9 +198,19 @@ function client() {
     $("#q").oninput = draw; draw();
   }
   async function bank() {
-    me = await api("me");
-    open("بنك فلاش", `<div class="idc gold"><small>${esc(me.name)}</small><h1>$${me.bal.toLocaleString("en")}</h1><small>FL ${me._id}</small></div><input id="c" placeholder="مدني المستلم" inputmode="numeric"><input id="a" placeholder="المبلغ" inputmode="numeric"><button id="t" class="wide">تحويل</button>` + me.tx.slice(-20).reverse().map(x => `<div class="card row"><span>${esc(x.t)}</span><b>${x.v}$</b></div>`).join(""));
-    $("#t").onclick = async () => { if (!await ask("تأكيد التحويل؟")) return; await api("transfer", { civil: $("#c").value, amount: $("#a").value }); bank(); };
+    me = { ...me, ...(await api("me")) };
+    open("بنك فلاش", `<div class="vcard"><small>بنك فلاش</small><i class="chip"></i><h1>$${me.bal.toLocaleString("en")}</h1><div class="row"><span>${esc(me.name)}</span><span dir="ltr">FL •• ${me._id}</span></div></div><div class="acts"><button id="t">↗<small>تحويل</small></button><button id="cp">⧉<small>نسخ المدني</small></button><button id="rf">⟳<small>تحديث</small></button></div><h3>العمليات</h3>` + me.tx.slice(-30).reverse().map(x => `<div class="row item"><i class="dot ${x.v > 0 ? "in" : "out"}">${x.v > 0 ? "↓" : "↑"}</i><b>${esc(x.t)}</b><span class="${x.v > 0 ? "in" : "out"}" dir="ltr">${x.v > 0 ? "+" : ""}${x.v}$</span></div>`).join(""));
+    $("#t").onclick = async () => { const f = await form("حوالة جديدة", [["مدني المستلم"], ["المبلغ", "number"]], "تحويل"); if (f) { await api("transfer", { civil: f[0], amount: f[1] }); toast("تم التحويل ✅"); bank(); } };
+    $("#cp").onclick = () => navigator.clipboard.writeText(me.civil).then(() => toast("انتسخ " + me.civil));
+    $("#rf").onclick = bank;
+  }
+  function jahez() {
+    const MENU = [["🍔", "برجر فلاش", 25], ["🍕", "بيتزا", 40], ["🌯", "شاورما", 12], ["🍗", "بروستد", 30], ["☕", "قهوة", 15], ["🥤", "مشروب", 6]], cart = {};
+    open("جاهز", `<div class="hero">وش تشتهي اليوم؟</div><div class="menu">${MENU.map((m, i) => `<button data-m="${i}"><span>${m[0]}</span><b>${m[1]}</b><small>${m[2]}$</small></button>`).join("")}</div><button id="od" class="wide">السلة فاضية</button><button id="all" class="wide">طلبات الحي</button>`);
+    const items = () => Object.keys(cart).map(i => MENU[i][1] + " ×" + cart[i]).join("، "), sum = () => Object.keys(cart).reduce((t, i) => t + MENU[i][2] * cart[i], 0);
+    document.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { cart[b.dataset.m] = (cart[b.dataset.m] || 0) + 1; $("#od").textContent = "اطلب (" + sum() + "$) — " + items(); });
+    $("#od").onclick = async () => { if (!sum()) return; const f = await form("وين نوصل الطلب؟", [["الموقع"]], "اطلب"); if (!f) return; await api("ch/jahez", { text: "طلب: " + items() + " | " + sum() + "$ | " + f[0] }); feed("طلبات الحي", "jahez"); };
+    $("#all").onclick = () => feed("طلبات الحي", "jahez");
   }
   function idCard() {
     open("الهوية", `<div class="idc"><small>⚡ فلاش — الهوية الرقمية</small><h1>${esc(me.name)}</h1><p>المدني: ${me.civil}</p></div><button id="sv" class="wide">حفظ البطاقة بالاستديو</button><button id="out" class="wide">تبديل الشخصية</button>`);
@@ -225,6 +238,7 @@ function client() {
   function settings() {
     open("الإعدادات", `<div class="card">اسم الشخصية<input id="nm" value="${esc(me.name)}" maxlength="24"><button id="sn" class="wide">حفظ الاسم</button></div><div class="card">الخلفية<div class="grid3">${Object.keys(WALLS).map(w => `<button data-w="${w}">${w}</button>`).join("")}</div></div><div class="card row">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}" style="width:70px;height:44px"></div><button class="wide" id="wg">إظهار/إخفاء الودجت</button><button class="wide" id="snd">صوت الإنذار: ${pref("snd", "1") === "1" ? "شغال" : "مقفل"}</button><button class="wide" id="clr">مسح الاستديو</button><button class="wide" id="lk">قفل الجوال</button><div class="card dim">جوال فلاش • الإصدار 2</div>`);
     const set = (k, v) => { localStorage.setItem("p_" + k, v); apply(); };
+    setTimeout(() => $("#body").insertAdjacentHTML("afterbegin", `<div class="card friend"><i class="av big">${esc(me.name[0])}</i><div><b>${esc(me.name)}</b><p class="dim">مدني ${me.civil}</p></div></div>`));
     $("#sn").onclick = async () => { await api("name", { name: $("#nm").value }); me = await api("me"); toast("تم ✅"); };
     document.querySelectorAll("[data-w]").forEach(b => b.onclick = () => set("wall", b.dataset.w));
     $("#ac").oninput = e => set("accent", e.target.value);
@@ -245,7 +259,7 @@ function client() {
     };
   }
   function calc() {
-    open("الحاسبة", `<h1 id="n"></h1><div class="grid3 keys">${"789456123.0C+-×÷=⌫".split("").map(k => `<button>${k}</button>`).join("")}</div>`);
+    open("الحاسبة", `<h1 id="n"></h1><div class="grid3 keys">${"C⌫÷×789-456+123=0.".split("").map(k => `<button class="${"÷×-+=".includes(k) ? "op" : ""}">${k}</button>`).join("")}</div>`);
     document.querySelectorAll(".keys button").forEach(b => b.onclick = () => {
       const k = b.textContent, n = $("#n");
       if (k === "C") n.textContent = ""; else if (k === "⌫") n.textContent = n.textContent.slice(0, -1);
@@ -381,7 +395,7 @@ function client() {
   let cfg = { sold: [], locked: [] };
   const run = a => cfg.locked.includes(a[0]) ? toast("🔒 " + a[0] + " مقفل من الإدارة") : Promise.resolve(a[3]()).catch(() => {});
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["المسؤولين", "", "#b91c1c", admin]];
-  const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", () => feed("جاهز", "jahez")], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
+  const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", jahez], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", bank]];
   const got = () => JSON.parse(pref("apps", "[]"));
   async function store() {
@@ -395,7 +409,7 @@ function client() {
     });
   }
   async function admin() {
-    const f = await form("لوحة كبار المسؤولين", [["كود الإدارة", "password"]], "دخول"); if (!f) return;
+    const f = me.admin ? [""] : await form("لوحة كبار المسؤولين", [["كود الإدارة", "password"]], "دخول"); if (!f) return;
     const code = f[0], A = (act, id, v) => api("admin", { code, act, id, v });
     const time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory");
     const TABS = ["التطبيقات", "الأعضاء", "الرسائل", "المكالمات", "المنشورات", "الإنذار"];
@@ -417,7 +431,7 @@ function client() {
   }
   const icons = (el, list) => { el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""}">${icon(a)}<span>${a[0]}</span></div>`).join(""); [...el.children].forEach((e, i) => e.onclick = () => run(list[i])); };
   function home() {
-    const d = new Date(), all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 16);
+    const d = new Date(), all = [...BASE.filter(a => a[0] !== "المسؤولين" || !me.hidePanel), ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 16);
     $("#widgets").innerHTML = `<div class="wg"><small>لوس سانتوس</small><h1>27°</h1><small>مشمس</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
     [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 16, i * 16 + 16)));
@@ -440,7 +454,7 @@ function client() {
     if (!pin) $("#in").onclick = async () => {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
       try { if (key && !me) me = await api("me"); } catch (e) {}
-      if (!me) { const n = await form("أهلاً بك في جوال فلاش", [["اسم شخصيتك (رسائلك ومكالماتك تظهر للإدارة)"]], "ابدأ"); if (!n) return; me = await api("register", { name: n[0] }); key = me.key; localStorage.setItem("k", key); }
+      if (!me) { const n = await form("أهلاً بك في جوال فلاش", [["اسم شخصيتك (رسائلك ومكالماتك تظهر للإدارة)"]], "ابدأ"); if (!n) return; me = await api("register", { name: n[0] }); key = me.key; localStorage.setItem("k", key); me = await api("me"); }
       enter();
     };
     else {
@@ -505,6 +519,22 @@ input,button,.btn{border:0;background:#1c1c1e}button.wide,.get{background:#0a84f
 .chat{display:flex;flex-direction:column;gap:6px}.chat .post{border:0;background:#26262a;border-radius:20px;padding:8px 14px;max-width:80%;align-self:flex-end}.chat .post.mine{background:#0a84ff;align-self:flex-start}.chat .who{display:none}
 .tiktok .post{position:relative;min-height:420px;background:linear-gradient(#222,#000);border-radius:22px;margin-bottom:10px;padding:14px;display:flex;flex-direction:column;justify-content:flex-end}.haraj,.jahez{display:grid;grid-template-columns:1fr 1fr;gap:8px}.haraj .post,.jahez .post{background:#1c1c1e;border-radius:16px;padding:8px}
 .atabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}.atabs button.on{background:#b91c1c}.scan{margin:auto;text-align:center}.scan video{width:220px;height:220px;border-radius:50%;border:4px solid #22c55e;transform:none;box-shadow:0 0 40px #22c55e}
+#story a{display:block;text-align:center;color:#0a84ff}
+#win[data-app="بنك فلاش"]{background:linear-gradient(#0b1f17,#000 50%)}.vcard{background:linear-gradient(135deg,#f5d37a,#a9781c 60%,#5c3f0a);border-radius:22px;padding:20px;box-shadow:0 14px 30px #0009}.vcard h1{font-size:40px;margin:10px 0}.chip{display:block;width:42px;height:30px;border-radius:7px;background:linear-gradient(135deg,#eee,#999);margin-top:10px}
+.acts{display:flex;justify-content:space-around;margin:16px 0}.acts button{font-size:24px;background:none}.acts small{display:block;font-size:12px}.dot{width:38px;height:38px;border-radius:50%;background:#1c1c1e;display:grid;place-items:center;font-style:normal}.in{color:#34d399}.out{color:#f87171}
+#win[data-app="الإعدادات"] .wide{background:#1c1c1e;text-align:right;margin-bottom:2px;border-radius:12px}#win[data-app="الإعدادات"] .wide:after{content:"‹";float:left;color:#666}.av.big{width:60px;height:60px;font-size:28px}
+#win[data-app="الحاسبة"] #n{font-size:60px;font-weight:200;min-height:110px}#win[data-app="الحاسبة"] .keys{grid-template-columns:repeat(4,1fr);direction:ltr}#win[data-app="الحاسبة"] .keys button{border-radius:50%;aspect-ratio:1;background:#333}#win[data-app="الحاسبة"] .keys .op{background:#ff9f0a}
+#win[data-app="الهاتف"] .keys button,#win[data-app="الاتصالات"] .card{border-radius:40px}#win[data-app="الهاتف"] .keys button{aspect-ratio:1}
+#win[data-app="الملاحظات"]{background:#1b1708}#win[data-app="الملاحظات"] textarea{background:repeating-linear-gradient(#fdf3c4 0 31px,#d9c878 31px 32px);background-attachment:local;color:#222;line-height:32px;padding-top:0}
+#win[data-app="ساعة الإيقاف"] #n{width:230px;height:230px;margin:20px auto;border:8px solid #ff9f0a;border-radius:50%;display:grid;place-items:center;font-size:56px;font-weight:200}
+#win[data-app="الدارك شات"]{font-family:monospace;color:#3f6}#win[data-app="الدارك شات"] .card,#win[data-app="الدارك شات"] input{background:#031007;border:1px solid #164;color:#3f6}
+#win[data-app="سناب"] #nav,#win[data-app="القصص"] #nav{background:#fffc00;color:#000}
+#win[data-app="الكاميرا"] #body{padding:0;display:flex;flex-direction:column}#win[data-app="الكاميرا"] video{flex:1;min-height:0;border-radius:0}#win[data-app="الكاميرا"] .mid{padding:16px}
+#win[data-app="الصور"] .grid3{gap:2px}
+#win[data-app="تيك توك"] #body{padding:0;scroll-snap-type:y mandatory}.tiktok .post{height:calc(100dvh - 230px);margin:0;border-radius:0;border:0;scroll-snap-align:start}.tiktok .post img{position:absolute;inset:0;height:100%;object-fit:contain;border-radius:0}.tiktok .post p,.tiktok .who{position:relative;text-shadow:0 1px 4px #000}.tiktok .like{position:absolute;left:12px;bottom:90px;font-size:22px;text-align:center;text-shadow:0 1px 4px #000}
+.x .post{padding:12px 4px}.x .post p{margin-right:42px}.x .post img{width:calc(100% - 42px);margin-right:42px}.x .like{margin-right:42px;color:#777}#win[data-app="إكس"] .composer button{background:#1d9bf0}
+.hero{background:linear-gradient(135deg,#e11d48,#7f1d1d);padding:24px;border-radius:22px;font-size:22px;font-weight:800;margin-bottom:12px}.menu{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}.menu button{border-radius:20px}.menu span{display:block;font-size:42px}.menu small{display:block;color:#f87171}
+#win[data-app="ستور فلاش"] #body:before{content:"⚡ مختارات فلاش لليوم";display:block;background:linear-gradient(135deg,#0a84ff,#7c3aed);border-radius:22px;padding:34px 18px;font-size:22px;font-weight:800;margin-bottom:10px}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
 app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><style>${CSS}</style></head><body><div id="phone">
