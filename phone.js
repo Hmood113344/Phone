@@ -6,8 +6,6 @@ const CONFIG = {
   MONGO_URI: process.env.MONGO_URI || "",
   FLASH_URL: "/go/flash",
   ALERT_CODE: process.env.ALERT_CODE || "", // فاضي = الإنذار مقفل
-  ADMIN_CODE: process.env.ADMIN_CODE || "", // فاضي = لوحة المسؤولين مقفلة
-  ADMIN_CIVILS: String(process.env.ADMIN_CIVILS || "").split(",").map(x => x.trim()).filter(Boolean), // أرقام المدني للمسؤولين
   TURN_URL: process.env.TURN_URL || "", TURN_USER: process.env.TURN_USER || "", TURN_PASS: process.env.TURN_PASS || "",
   PORT: process.env.PORT || 7800,
 };
@@ -64,7 +62,7 @@ app.use("/api", wrap2(async (q, r, next) => {
   if (q.path === "/register") return c.noreg ? r.status(403).json({ error: "التسجيل مقفل حالياً" }) : next();
   if (!c.maint) return next();
   const u = await col("users").findOne({ key: String(q.get("x-key") || "") });
-  u && CONFIG.ADMIN_CIVILS.includes(u.civil) ? next() : r.status(503).json({ error: "🛠️ " + c.maint });
+  u && await isBoss(q) ? next() : r.status(503).json({ error: "🛠️ " + c.maint });
 }));
 app.post("/api/register", wrap(async (q, r) => {
   const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسمك" });
@@ -76,14 +74,27 @@ async function auth(q, r, next) {
   if (q.me && q.me.banned) return r.status(403).json({ error: "حسابك موقوف من الإدارة" });
   q.me ? next() : r.status(401).json({ error: "سجّل من جديد" });
 }
-const isBoss = u => !!u && CONFIG.ADMIN_CIVILS.includes(u.civil);
+// المسؤول = كبار المسؤولين في فلاش (من نفس تسجيل دخول فلاش بهذا الجهاز)
+const bossCache = new Map();
+function isBoss(q) {
+  const cookie = q.headers.cookie || "", hit = bossCache.get(cookie);
+  if (!cookie) return Promise.resolve(false);
+  if (hit && Date.now() - hit.at < 15000) return Promise.resolve(hit.v);
+  return new Promise(done => {
+    const req = http.get(FLASH_IN + "/ph-boss", { headers: { cookie, host: q.headers.host, "x-forwarded-proto": "https" }, timeout: 4000 }, res => {
+      let b = ""; res.on("data", d => b += d);
+      res.on("end", () => { let v = false; try { v = JSON.parse(b).boss === true; } catch (e) {} if (bossCache.size > 500) bossCache.clear(); bossCache.set(cookie, { v, at: Date.now() }); done(v); });
+    });
+    req.on("timeout", () => req.destroy()); req.on("error", () => done(false));
+  });
+}
 app.get("/api/live", auth, (q, r) => {
   r.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
   r.write("\n"); live.set(r, q.me._id);
   const t = setInterval(() => r.write("\n"), 20000);
   r.on("close", () => { clearInterval(t); live.delete(r); });
 });
-app.get("/api/me", auth, (q, r) => r.json({ ...q.me, admin: isBoss(q.me), hidePanel: CONFIG.ADMIN_CIVILS.length > 0 && !isBoss(q.me) }));
+app.get("/api/me", auth, wrap(async (q, r) => { const admin = await isBoss(q); r.json({ ...q.me, admin, hidePanel: !admin }); }));
 app.post("/api/name", auth, wrap(async (q, r) => {
   const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسم" });
   await col("users").updateOne({ _id: q.me._id }, { $set: { name } }); r.json({ ok: 1 });
@@ -102,8 +113,8 @@ app.get("/api/cfg", auth, wrap(async (q, r) => r.json(await getCfg())));
 let fails = 0; setInterval(() => fails = 0, 60000);
 app.post("/api/admin", wrap(async (q, r) => {
   const { code, act, id, v } = q.body;
-  const boss = isBoss(await col("users").findOne({ key: String(q.get("x-key") || ""), banned: { $ne: true } }));
-  if (!boss && (!CONFIG.ADMIN_CODE || fails > 10 || code !== CONFIG.ADMIN_CODE)) { fails++; return r.status(403).json({ error: "الكود غلط أو ADMIN_CODE ناقص" }); }
+  const actor = await col("users").findOne({ key: String(q.get("x-key") || ""), banned: { $ne: true } });
+  if (!actor || !(await isBoss(q))) return r.status(403).json({ error: "لكبار المسؤولين في فلاش فقط" });
   if (act === "apps" || act === "ctl") return r.json(await getCfg());
   if (act === "logs") return r.json(await col("logs").find().sort({ at: -1 }).limit(100).toArray());
   const setCfg = o => col("cfg").updateOne({ _id: "apps" }, { $set: o }, { upsert: true });
@@ -113,7 +124,7 @@ app.post("/api/admin", wrap(async (q, r) => {
   }
   const crypt = () => crypto.randomBytes(24).toString("hex");
   if (act === "kick") await col("users").updateOne({ _id: String(id) }, { $set: { key: crypt() } }); // يطلع من كل أجهزته
-  if (act === "kickall") for (const u of await col("users").find().toArray()) if (!isBoss(u)) await col("users").updateOne({ _id: u._id }, { $set: { key: crypt() } });
+  if (act === "kickall") for (const u of await col("users").find().toArray()) if (u.key !== String(q.get("x-key"))) await col("users").updateOne({ _id: u._id }, { $set: { key: crypt() } });
   if (act === "setpin" && /^(\d{4}|0)$/.test(String(v))) await col("users").updateOne({ _id: String(id) }, { $set: { pinCmd: { v: v === "0" ? "" : String(v), at: Date.now() } } });
   if (act === "civil" && /^\d{10}$/.test(String(v)) && !(await col("users").findOne({ civil: String(v) }))) await col("users").updateOne({ _id: String(id) }, { $set: { civil: String(v) } });
   if (act === "maint") await setCfg({ maint: txt(v, 120) });
@@ -550,7 +561,8 @@ function client() {
     });
   }
   async function admin() {
-    const f = me.admin ? [""] : await form("لوحة كبار المسؤولين", [["كود الإدارة", "password"]], "دخول"); if (!f) return;
+    if (!me.admin) return toast("سجّل دخولك في فلاش بحساب من كبار المسؤولين");
+    const f = [""];
     const code = f[0], A = (act, id, v) => api("admin", { code, act, id, v });
     const time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory");
     const TABS = ["التطبيقات", "الأعضاء", "الرسائل", "المكالمات", "المنشورات", "الإنذار", "التحكم", "السجل"];
@@ -585,7 +597,7 @@ function client() {
     $("#boss").style.display = me.hidePanel ? "none" : "block";
   }
   const applyPin = m => { const c = m.pinCmd; if (!c || pref("pinAt", "") === String(c.at)) return false; localStorage.setItem("p_pinAt", c.at); if (c.v) localStorage.setItem("p_pin", c.v); else { localStorage.removeItem("p_pin"); localStorage.removeItem("p_face"); } return true; };
-  const sync = async () => { if (!me) return; try { applyPin(await api("me")); const n = await api("cfg");
+  const sync = async () => { if (!me) return; try { const m = await api("me"); applyPin(m); me = { ...me, ...m }; $("#boss").style.display = me.hidePanel ? "none" : "block"; const n = await api("cfg");
     const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
     if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
     const nt = n.notice; if (nt && nt.text && (!nt.to || nt.to === me._id) && pref("seen", "") !== String(nt.at) && Date.now() - nt.at < 864e5) { localStorage.setItem("p_seen", nt.at); const b = $("#notif"); b.innerHTML = `<b>⚡ إدارة فلاش</b><p>${esc(nt.text)}</p>`; b.className = "on"; beep(1000, .3); b.onclick = () => b.className = ""; setTimeout(() => b.className = "", 8000); }
