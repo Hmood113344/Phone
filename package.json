@@ -1,15 +1,16 @@
 {
   "name": "flash-phone",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "main": "phone.js",
-  "scripts": {
-    "start": "node phone.js"
-  },
+  "scripts": { "start": "node phone.js" },
   "dependencies": {
+    "discord.js": "^14.16.3",
     "express": "^4.21.2",
-    "mongoose": "^8.9.0"
+    "express-session": "^1.18.1",
+    "mongoose": "^8.9.0",
+    "passport": "^0.7.0",
+    "sharp": "^0.33.5",
+    "web-push": "^3.6.7"
   },
-  "engines": {
-    "node": ">=18"
-  }
+  "engines": { "node": ">=18.17" }
 }
