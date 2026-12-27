@@ -6,7 +6,7 @@ const CONFIG = {
   MONGO_URI: process.env.MONGO_URI || "",
   FLASH_URL: process.env.FLASH_URL || "https://flash-gpeb.onrender.com",
   ALERT_CODE: process.env.ALERT_CODE || "", // فاضي = الإنذار مقفل
-  ADMIN_CODE: process.env.ADMIN_CODE || "", // فاضي = لوحة المسؤولين مقفلة
+  ADMIN_CODE: process.env.ADMIN_CODE || "1028200955", // فاضي = لوحة المسؤولين مقفلة
   ADMIN_CIVILS: String(process.env.ADMIN_CIVILS || "").split(",").map(x => x.trim()).filter(Boolean), // أرقام المدني للمسؤولين
   PORT: process.env.PORT || 7800,
 };
