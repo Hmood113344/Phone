@@ -15,10 +15,19 @@ if (!CONFIG.MONGO_URI) { console.error("❌ ضيف المتغير MONGO_URI في
 const FACE_TEXT = "اكتب كلامك هنا";
 const app = express(); app.use(express.json({ limit: "3mb" }));
 const col = n => mongoose.connection.db.collection("ph_" + n);
+const wrap2 = f => (q, r, n) => f(q, r, n).catch(e => { console.error(e); r.status(500).json({ error: "خطأ بالسيرفر" }); });
 const wrap = f => (q, r) => f(q, r).catch(e => { console.error(e); r.status(500).json({ error: "خطأ بالسيرفر" }); });
 const txt = (v, n) => String(v || "").trim().slice(0, n);
 const rnd = d => crypto.randomInt(10 ** (d - 1), 10 ** d);
 
+app.use("/api", wrap2(async (q, r, next) => {
+  if (q.method !== "POST" || q.path === "/admin") return next();
+  const c = await col("cfg").findOne({ _id: "apps" }) || {};
+  if (q.path === "/register") return c.noreg ? r.status(403).json({ error: "التسجيل مقفل حالياً" }) : next();
+  if (!c.maint) return next();
+  const u = await col("users").findOne({ key: String(q.get("x-key") || "") });
+  u && CONFIG.ADMIN_CIVILS.includes(u.civil) ? next() : r.status(503).json({ error: "🛠️ " + c.maint });
+}));
 app.post("/api/register", wrap(async (q, r) => {
   const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسمك" });
   const u = { _id: String(rnd(6)), key: crypto.randomBytes(24).toString("hex"), name, civil: "10" + rnd(8), dark: String(rnd(6)), bal: 5000, tx: [{ t: "منحة المواطن", v: 5000 }] };
@@ -51,7 +60,20 @@ app.post("/api/admin", wrap(async (q, r) => {
   const { code, act, id, v } = q.body;
   const boss = isBoss(await col("users").findOne({ key: String(q.get("x-key") || ""), banned: { $ne: true } }));
   if (!boss && (!CONFIG.ADMIN_CODE || fails > 10 || code !== CONFIG.ADMIN_CODE)) { fails++; return r.status(403).json({ error: "الكود غلط أو ADMIN_CODE ناقص" }); }
-  if (act === "apps") return r.json(await getCfg());
+  if (act === "apps" || act === "ctl") return r.json(await getCfg());
+  if (act === "logs") return r.json(await col("logs").find().sort({ at: -1 }).limit(100).toArray());
+  const setCfg = o => col("cfg").updateOne({ _id: "apps" }, { $set: o }, { upsert: true });
+  if (!["users", "msgs", "posts", "calls", "faces", "rec"].includes(act)) {
+    const me = await col("users").findOne({ key: String(q.get("x-key") || "") });
+    await col("logs").insertOne({ by: me ? me.name : "بالكود", act, id: String(id || ""), v: String(v ?? "").slice(0, 80), at: Date.now() });
+  }
+  if (act === "maint") await setCfg({ maint: txt(v, 120) });
+  if (act === "noreg") await setCfg({ noreg: !!v });
+  if (act === "notice") await setCfg({ notice: { text: txt(v, 160), to: String(id || ""), at: Date.now() } });
+  if (act === "rename" && txt(v, 24)) await col("users").updateOne({ _id: String(id) }, { $set: { name: txt(v, 24) } });
+  if (act === "deluser") { const i = String(id); await col("users").deleteOne({ _id: i }); await col("faces").deleteOne({ _id: i }); await col("items").deleteMany({ uid: i }); }
+  if (act === "wipe" && PUBLIC.includes(id)) await col("items").deleteMany({ ch: id });
+  if (act === "gift") await col("users").updateMany({}, { $inc: { bal: Math.max(0, Math.floor(+v) || 0) }, $push: { tx: { t: "منحة من الإدارة", v: Math.max(0, Math.floor(+v) || 0) } } });
   if ((act === "sold" || act === "locked") && typeof id === "string") await col("cfg").updateOne({ _id: "apps" }, { [v ? "$addToSet" : "$pull"]: { [act]: id } }, { upsert: true });
   if (act === "users") return r.json(await col("users").find({}, { projection: { name: 1, civil: 1, bal: 1, banned: 1 } }).limit(500).toArray());
   if (act === "bal") await col("users").updateOne({ _id: String(id) }, { $set: { bal: Math.max(0, Math.floor(+v) || 0) } });
@@ -269,7 +291,7 @@ function client() {
       if (!pref("pin", "")) return toast("أضف رمز دخول أول");
       const send = await faceIntro(); if (send === null) return;
       const img = await scan(); if (!img) return;
-      if (send) await api("face", { img, agree: true });
+      await api("face", { img, agree: true });
       localStorage.setItem("p_face", "1"); toast("تم تفعيل بصمة الوجه ✅"); settings();
     };
   }
@@ -333,25 +355,25 @@ function client() {
   const others = async () => (await api("users")).filter(u => u._id !== me._id);
   const dm = id => "dm_" + [me._id, id].sort().join("_");
   async function snap(tab) {
-    tab = tab || "chat";
-    const nav = () => { $("#body").insertAdjacentHTML("beforeend", `<div class="tabs">${[["chat", "💬 الدردشة"], ["cam", "📷"], ["story", "👻 القصص"]].map(t => `<button data-t="${t[0]}">${t[1]}</button>`).join("")}</div>`); document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => snap(b.dataset.t)); };
+    tab = tab || "cam";
+    const nav = () => { $("#win").dataset.app = "سناب " + tab; $("#body").insertAdjacentHTML("beforeend", `<div class="snav">${[["chat", "💬", "الدردشة"], ["cam", "📸", "الكاميرا"], ["story", "👥", "القصص"]].map(t => `<button data-t="${t[0]}" class="${t[0] === tab ? "on" : ""}">${t[1]}<small>${t[2]}</small></button>`).join("")}</div>`); document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => snap(b.dataset.t)); };
+    const chat = (id, name) => { feed(name, dm(id), true); $("#win").dataset.app = "سناب محادثة"; };
+    const stories = async () => (await api("ch/snap")).filter(x => x.img && Date.now() - x.at < 864e5);
+    const view = x => { const v = $("#story"); v.innerHTML = `<div class="prog"></div><b>${esc(x.name)}</b><img src="${esc(x.img)}">`; v.className = "on"; const t = setTimeout(() => v.className = "", 5000); v.onclick = () => { v.className = ""; clearTimeout(t); }; };
     if (tab === "cam") {
       await camera(img => {
-        open("إرسال السناب", `<img class="full" src="${img}"><button id="st" class="wide">➕ قصتي</button><button id="fr" class="wide">➤ أرسل لصديق</button>`);
-        $("#st").onclick = async () => { await api("ch/snap", { img }); snap("story"); };
-        $("#fr").onclick = async () => { const a = await others(); open("اختر صديق", a.map(u => `<div class="card" data-u="${u._id}">${esc(u.name)}</div>`).join("")); document.querySelectorAll("[data-u]").forEach(e => e.onclick = async () => { await api("ch/" + dm(e.dataset.u), { img }); feed("دردشة", dm(e.dataset.u), true); }); };
+        open("سناب", `<div class="snapview"><img src="${img}"><input id="cap" placeholder="أضف تعليق..." maxlength="40"></div><div class="row"><button id="st" class="wide">➕ قصتي</button><button id="fr" class="wide">إرسال إلى ➤</button></div>`);
+        const bake = () => new Promise(ok => { const t = $("#cap").value, i = new Image(); i.onload = () => { if (!t) return ok(img); const c = document.createElement("canvas"); c.width = i.width; c.height = i.height; const x = c.getContext("2d"); x.drawImage(i, 0, 0); x.fillStyle = "#0009"; x.fillRect(0, c.height * .6, c.width, c.height * .1); x.fillStyle = "#fff"; x.textAlign = "center"; x.font = c.width / 18 + "px sans-serif"; x.fillText(t, c.width / 2, c.height * .665, c.width - 20); ok(c.toDataURL("image/jpeg", .7)); }; i.src = img; });
+        $("#st").onclick = async () => { await api("ch/snap", { img: await bake() }); snap("story"); };
+        $("#fr").onclick = async () => { const pic = await bake(), a = await others(); open("إرسال إلى", a.map(u => `<div class="srow" data-u="${u._id}"><i class="bit">👻</i><b>${esc(u.name)}</b></div>`).join("")); document.querySelectorAll("[data-u]").forEach(e => e.onclick = async () => { await api("ch/" + dm(e.dataset.u), { img: pic }); chat(e.dataset.u, e.querySelector("b").textContent); }); };
       });
       return nav();
     }
-    if (tab === "story") {
-      const a = (await api("ch/snap")).filter(x => x.img && Date.now() - x.at < 864e5);
-      open("القصص", a.map((x, i) => `<div class="card friend" data-i="${i}"><i class="ring" style="background-image:url(${esc(x.img)})"></i><b>${esc(x.name)}</b></div>`).join("") || "<p class='dim'>ما فيه قصص</p>");
-      document.querySelectorAll("[data-i]").forEach(e => e.onclick = () => { const x = a[e.dataset.i], v = $("#story"); v.innerHTML = `<div class="prog"></div><b>${esc(x.name)}</b><img src="${esc(x.img)}">`; v.className = "on"; const off = () => { v.className = ""; clearTimeout(t); }, t = setTimeout(off, 5000); v.onclick = off; });
-    } else {
-      const a = await others();
-      open("سناب", a.map(u => `<div class="card friend" data-u="${u._id}"><i class="ring">👻</i><div><b>${esc(u.name)}</b><p class="dim">اضغط للدردشة</p></div></div>`).join(""));
-      document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => feed(e.querySelector("b").textContent, dm(e.dataset.u), true));
-    }
+    const st = await stories(), a = tab === "chat" ? await others() : [];
+    if (tab === "story") open("القصص", `<div class="sgrid">${st.map((x, i) => `<div data-i="${i}" style="background-image:url(${esc(x.img)})"><b>${esc(x.name)}</b></div>`).join("")}</div>${st.length ? "" : "<p class='dim'>ما فيه قصص، صوّر أول وحدة 📸</p>"}`);
+    else open("الدردشة", `<div class="rings">${st.map((x, i) => `<div data-i="${i}"><i style="background-image:url(${esc(x.img)})"></i><small>${esc(x.name)}</small></div>`).join("")}</div>${a.map(u => `<div class="srow" data-u="${u._id}"><i class="bit">👻</i><div><b>${esc(u.name)}</b><small>💬 اضغط للدردشة</small></div><span>📷</span></div>`).join("")}`);
+    document.querySelectorAll("[data-i]").forEach(e => e.onclick = () => view(st[e.dataset.i]));
+    document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => chat(e.dataset.u, e.querySelector("b").textContent));
     nav();
   }
   let busy = false, cid = "", tape = null, vol = 0.5, pc = null, mic = null, ringing = false, peer = "";
@@ -409,7 +431,7 @@ function client() {
   const icon = a => `<i style="--c:${a[2]}"><svg viewBox="0 0 24 24"><path d="${G[a[0]]}"/></svg></i>`;
   let cfg = { sold: [], locked: [] };
   const run = a => cfg.locked.includes(a[0]) ? toast("🔒 " + a[0] + " مقفل من الإدارة") : Promise.resolve(a[3]()).catch(() => {});
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["المسؤولين", "", "#b91c1c", admin]];
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", jahez], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", bank]];
   const got = () => JSON.parse(pref("apps", "[]"));
@@ -427,19 +449,23 @@ function client() {
     const f = me.admin ? [""] : await form("لوحة كبار المسؤولين", [["كود الإدارة", "password"]], "دخول"); if (!f) return;
     const code = f[0], A = (act, id, v) => api("admin", { code, act, id, v });
     const time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory");
-    const TABS = ["التطبيقات", "الأعضاء", "الرسائل", "المكالمات", "المنشورات", "الإنذار", "الوجوه"];
+    const TABS = ["التطبيقات", "الأعضاء", "الرسائل", "المكالمات", "المنشورات", "الإنذار", "الوجوه", "التحكم", "السجل"];
     const show = async n => {
-      let d = n === 0 ? await A("apps") : n === 1 ? await A("users") : n === 2 ? await A("msgs") : n === 3 ? await A("calls") : n === 4 ? await A("posts") : n === 6 ? await A("faces") : null;
+      let d = n === 0 ? await A("apps") : n === 1 ? await A("users") : n === 2 ? await A("msgs") : n === 3 ? await A("calls") : n === 4 ? await A("posts") : n === 6 ? await A("faces") : n === 7 ? await A("ctl") : n === 8 ? await A("logs") : null;
       open("لوحة المسؤولين", `<div class="atabs">${TABS.map((t, i) => `<button class="${i === n ? "on" : ""}" data-n="${i}">${t}</button>`).join("")}</div><div id="ad"></div>`);
       const box = $("#ad");
       if (n === 0) box.innerHTML = [...BASE, ...DOCK, ...EXTRA].filter(a => a[0] !== "المسؤولين").map(a => `<div class="row item"><span class="app">${icon(a)}</span><b>${a[0]}</b><span><button data-a="sold" data-id="${a[0]}" data-v="${d.sold.includes(a[0]) ? "" : 1}" class="${d.sold.includes(a[0]) ? "red" : ""}">سولد</button> <button data-a="locked" data-id="${a[0]}" data-v="${d.locked.includes(a[0]) ? "" : 1}" class="${d.locked.includes(a[0]) ? "red" : ""}">قفل</button></span></div>`).join("");
-      if (n === 1) box.innerHTML = d.map(u => `<div class="card"><b>${esc(u.name)}</b><p class="dim">مدني ${u.civil} — رصيد ${u.bal}$</p><button data-bal="${u._id}">تعديل الرصيد</button> <button data-a="ban" data-id="${u._id}" data-v="${u.banned ? "" : 1}" class="${u.banned ? "red" : ""}">${u.banned ? "فك الإيقاف" : "إيقاف"}</button></div>`).join("");
+      if (n === 1) box.innerHTML = d.map(u => `<div class="card"><b>${esc(u.name)}</b><p class="dim">مدني ${u.civil} — رصيد ${u.bal}$</p><button data-bal="${u._id}">تعديل الرصيد</button> <button data-a="ban" data-id="${u._id}" data-v="${u.banned ? "" : 1}" class="${u.banned ? "red" : ""}">${u.banned ? "فك الإيقاف" : "إيقاف"}</button> <button data-do="rename" data-id="${u._id}">الاسم</button> <button data-do="notice" data-id="${u._id}">إشعار</button> <button data-a="deluser" data-id="${u._id}" data-v="" class="red">حذف</button></div>`).join("");
       if (n === 2 || n === 4) box.innerHTML = d.map(x => `<div class="card"><small class="dim">${esc(x.pair)} • ${time(x.at)}</small><p><b>${esc(x.name)}:</b> ${esc(x.text)} ${x.img ? "🖼️" : ""}</p><button data-a="del" data-id="${x._id}" data-v="">حذف</button></div>`).join("") || "<p class='dim'>ما فيه</p>";
       if (n === 3) box.innerHTML = `<h3>الجارية</h3>${d.live.map(c => `<div class="card">${esc(c.from)} ↔ ${esc(c.to)} — ${c.on ? "متصلة" : "ترن"}</div>`).join("") || "<p class='dim'>ما فيه</p>"}<h3>السجل والتسجيلات</h3>${d.log.map(c => `<div class="card">${esc(c.from)} ↔ ${esc(c.to)}<p class="dim">${time(c.at)} — ${c.answered ? "تم الرد" : "بدون رد"}</p>${c.hasRec ? `<button data-rec="${c._id}">▶ التسجيل</button>` : ""}</div>`).join("")}`;
       if (n === 5) { box.innerHTML = '<button class="wide red" id="al">🚨 إطلاق إنذار</button>'; $("#al").onclick = async () => { const t = await form("نص الإنذار", [["النص"]]); if (t) { await A("alarm", "", t[0]); toast("انطلق"); } }; }
       if (n === 6) box.innerHTML = d.map(x => `<div class="card friend"><img class="face" src="${esc(x.img)}"><div><b>${esc(x.name)}</b><p class="dim">مدني ${x.civil}<br>${time(x.at)}</p><button data-a="delface" data-id="${x._id}" data-v="">حذف</button></div></div>`).join("") || "<p class='dim'>ما فيه صور</p>";
+      if (n === 7) box.innerHTML = `<div class="card">الموقع: <b>${d.maint ? "🔴 مقفل للصيانة" : "🟢 شغال"}</b></div><button class="wide" data-do="maint">إغلاق الموقع للصيانة</button><button class="wide" data-a="maint" data-id="" data-v="">فتح الموقع</button><button class="wide" data-a="noreg" data-id="" data-v="${d.noreg ? "" : 1}">${d.noreg ? "فتح التسجيل" : "إيقاف التسجيل"}</button><button class="wide" data-do="notice">إشعار للجميع</button><button class="wide" data-do="gift">منحة مالية للجميع</button><h3>مسح المنشورات</h3>${[["x", "إكس"], ["tiktok", "تيك توك"], ["snap", "قصص سناب"], ["jahez", "جاهز"], ["haraj", "حراج"]].map(c => `<button class="wide red" data-a="wipe" data-id="${c[0]}" data-v="">مسح ${c[1]}</button>`).join("")}`;
+      if (n === 8) box.innerHTML = d.map(x => `<div class="card"><b>${esc(x.by)}</b> — ${esc(x.act)} ${esc(x.id)} ${esc(x.v)}<p class="dim">${time(x.at)}</p></div>`).join("") || "<p class='dim'>ما فيه</p>";
+      const ASK = { maint: "رسالة الصيانة", notice: "نص الإشعار", gift: "مبلغ المنحة", rename: "الاسم الجديد" };
+      document.querySelectorAll("[data-do]").forEach(b => b.onclick = async () => { const k = b.dataset.do, t = await form(ASK[k], [[ASK[k]]]); if (t) { await A(k, b.dataset.id || "", t[0]); toast("تم ✅"); show(n); } });
       document.querySelectorAll("[data-n]").forEach(b => b.onclick = () => show(+b.dataset.n));
-      document.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => { const { a, id, v } = b.dataset; if (a.startsWith("del") && !await ask("متأكد من الحذف؟")) return; await A(a, id, !!v); show(n); });
+      document.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => { const { a, id, v } = b.dataset; if ((a.startsWith("del") || a === "wipe") && !await ask("متأكد من الحذف؟")) return; await A(a, id, !!v); show(n); });
       document.querySelectorAll("[data-bal]").forEach(b => b.onclick = async () => { const t = await form("الرصيد الجديد", [["المبلغ", "number"]]); if (t) { await A("bal", b.dataset.bal, t[0]); show(n); } });
       document.querySelectorAll("[data-rec]").forEach(b => b.onclick = async () => { const x = await A("rec", b.dataset.rec); b.outerHTML = `<audio controls src="${esc(x.rec)}"></audio>`; });
     };
@@ -447,22 +473,27 @@ function client() {
   }
   const icons = (el, list) => { el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""}">${icon(a)}<span>${a[0]}</span></div>`).join(""); [...el.children].forEach((e, i) => e.onclick = () => run(list[i])); };
   function home() {
-    const d = new Date(), all = [...BASE.filter(a => a[0] !== "المسؤولين" || !me.hidePanel), ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 16);
+    const d = new Date(), all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 16);
     $("#widgets").innerHTML = `<div class="wg"><small>لوس سانتوس</small><h1>27°</h1><small>مشمس</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
     [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 16, i * 16 + 16)));
     $("#dots").textContent = pages > 1 ? "• ".repeat(pages) : "";
     icons($("#dock"), DOCK);
+    $("#boss").style.display = me.hidePanel ? "none" : "block";
   }
-  setInterval(async () => { if (!me) return; try { const n = await api("cfg"); if (JSON.stringify(n.locked) !== JSON.stringify(cfg.locked)) { cfg = n; home(); if (n.locked.length) close(); } else cfg = n; } catch (e) {} }, 8000);
+  setInterval(async () => { if (!me) return; try { const n = await api("cfg");
+    const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
+    if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
+    const nt = n.notice; if (nt && nt.text && (!nt.to || nt.to === me._id) && pref("seen", "") !== String(nt.at) && Date.now() - nt.at < 864e5) { localStorage.setItem("p_seen", nt.at); const b = $("#notif"); b.innerHTML = `<b>⚡ إدارة فلاش</b><p>${esc(nt.text)}</p>`; b.className = "on"; beep(1000, .3); b.onclick = () => b.className = ""; setTimeout(() => b.className = "", 8000); }
+    if (JSON.stringify(n.locked) !== JSON.stringify(cfg.locked)) { cfg = n; home(); if (n.locked.length) close(); } else cfg = n; } catch (e) {} }, 8000);
   const rand = () => crypto.getRandomValues(new Uint8Array(32));
   function enter() { $("#lock").className = "off"; home(); apply(); }
   const faceIntro = () => new Promise(done => {
     const m = $("#modal");
-    m.innerHTML = `<div class="sheet"><h3>بصمة الوجه</h3><p>${esc(window.FACE_TEXT)}</p><p class="warn">إذا وافقت، تنحفظ صورة وجهك ويشوفها كبار المسؤولين. تقدر تحذفها بإلغاء البصمة. الإرسال اختياري.</p><button class="wide" id="y">عمري 18 أو أكثر وأوافق على إرسال صورتي</button><button class="wide" id="nosend">فعّل بدون إرسال صورة</button><button class="wide" id="cx">إلغاء</button></div>`;
+    m.innerHTML = `<div class="sheet"><h3>بصمة الوجه</h3><p>${esc(window.FACE_TEXT)}</p><p class="warn">إذا وافقت، تنحفظ صورة وجهك ويشوفها كبار المسؤولين. تقدر تحذفها بإلغاء البصمة.</p><button class="wide" id="y">عمري 18 أو أكثر وأوافق على إرسال صورتي</button><button class="wide" id="cx">إلغاء</button></div>`;
     m.className = "on";
     const end = v => { m.className = ""; done(v); };
-    $("#y").onclick = () => end(true); $("#nosend").onclick = () => end(false); $("#cx").onclick = () => end(null);
+    $("#y").onclick = () => end(true); $("#cx").onclick = () => end(null);
   });
   // مسح الوجه بشاشة بيضا كأنها كشاف
   async function scan() {
@@ -499,6 +530,7 @@ function client() {
   $("#vu").onclick = () => volume(.1); $("#vd").onclick = () => volume(-.1);
   $("#mute").onclick = () => { const m = pref("mute", "0") === "1" ? "0" : "1"; localStorage.setItem("p_mute", m); hud(m === "1" ? "🔕 صامت" : "🔔 عام"); };
   $("#power").onclick = () => { const o = $("#off"); if (o.className) { o.className = ""; lock(); } else { close(); hang(!!pc); o.className = "on"; } };
+  $("#boss").onclick = () => { if (!me || $("#lock").className !== "off") return toast("افتح الجوال أول"); admin().catch(() => {}); };
   lock();
   $("#close").onclick = close; $("#homebar").onclick = close;
   setInterval(() => $("#clock").textContent = new Date().toTimeString().slice(0, 5), 1000);
@@ -567,12 +599,19 @@ input,button,.btn{border:0;background:#1c1c1e}button.wide,.get{background:#0a84f
 .hero{background:linear-gradient(135deg,#e11d48,#7f1d1d);padding:24px;border-radius:22px;font-size:22px;font-weight:800;margin-bottom:12px}.menu{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}.menu button{border-radius:20px}.menu span{display:block;font-size:42px}.menu small{display:block;color:#f87171}
 #win[data-app="ستور فلاش"] #body:before{content:"⚡ مختارات فلاش لليوم";display:block;background:linear-gradient(135deg,#0a84ff,#7c3aed);border-radius:22px;padding:34px 18px;font-size:22px;font-weight:800;margin-bottom:10px}
 #modal.flash{background:#fff!important;color:#111;backdrop-filter:none}.scan p{margin:14px 0;font-weight:700}.sheet{width:100%;text-align:center;background:#111a2e;border-radius:26px;padding:20px;max-height:100%;overflow:auto}.sheet p{margin-bottom:12px}.warn{color:#fbbf24;font-size:13px}.face{width:90px;height:90px;border-radius:50%;object-fit:cover}
+#boss{position:fixed;right:12px;bottom:12px;width:46px;height:46px;border-radius:50%;padding:0;font-size:22px;background:#1c1c1e;border:1px solid var(--a,#e8b84a);display:none;z-index:50}@media(max-width:500px){body{align-items:flex-start}#phone{height:calc(100% - 60px)}}
+#maint,#notif{display:none;position:absolute}#maint.on{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;inset:0;z-index:4;background:#05080f;text-align:center;padding:30px}#notif.on{display:block;top:44px;left:12px;right:12px;z-index:29;background:#2c2c2eee;border-radius:22px;padding:14px;animation:drop .3s}@keyframes drop{from{transform:translateY(-120%)}}
+#win[data-app^="سناب"] #nav{background:#000;color:#fff}#win[data-app="سناب chat"] #body,#win[data-app="سناب محادثة"] #body{background:#fff;color:#111}#win[data-app="سناب محادثة"] #nav{background:#fff;color:#111}#win[data-app="سناب محادثة"] .post,#win[data-app="سناب محادثة"] .post.mine{background:none;color:#111;border-radius:0;border-right:3px solid #0eadff;align-self:stretch;max-width:100%}#win[data-app="سناب محادثة"] .post.mine{border-color:#f23c57}#win[data-app="سناب محادثة"] .who{display:flex;color:#0eadff}#win[data-app="سناب محادثة"] .mine .who{color:#f23c57}#win[data-app="سناب محادثة"] .av{display:none}#win[data-app="سناب محادثة"] .composer{background:#fff}#win[data-app="سناب محادثة"] .composer input{background:#eee;color:#111}
+#win[data-app="سناب cam"] video{border-radius:24px}#win[data-app="سناب cam"] #shot{width:82px;height:82px;background:transparent;border:6px solid #fff}
+.snav{display:flex;justify-content:space-around;position:sticky;bottom:-12px;background:#000;padding:8px;margin-top:auto}.snav button{background:none;font-size:22px;color:#888}.snav small{display:block;font-size:11px}.snav .on{color:#fffc00}
+.rings{display:flex;gap:12px;overflow-x:auto;padding-bottom:10px;text-align:center}.rings i{display:block;width:62px;height:62px;border-radius:50%;border:3px solid #a855f7;background-size:cover}.srow{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid #8883;min-height:64px}.srow div{flex:1}.srow small{display:block;color:#0eadff}.bit{width:52px;height:52px;border-radius:50%;background:#fffc00;display:grid;place-items:center;font-size:28px;font-style:normal;flex:none}
+.sgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.sgrid div{height:220px;border-radius:16px;background-size:cover;background-position:center;display:flex;align-items:flex-end;padding:10px;text-shadow:0 1px 5px #000}.snapview{position:relative;margin-bottom:8px}.snapview img{width:100%;border-radius:22px;display:block}.snapview input{position:absolute;bottom:18%;left:0;width:100%;background:#0009;border-radius:0;text-align:center}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
 app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><style>${CSS}</style></head><body><div id="phone">
 <header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
-<div id="lock"></div><div id="story"></div><div id="call"></div><div id="modal"></div><div id="hud"></div><div id="off"></div><div id="toast"></div></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
+<div id="lock"></div><div id="story"></div><div id="call"></div><div id="modal"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div><div id="toast"></div></div><button id="boss">🛡️</button><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
 <script>window.FACE_TEXT=${JSON.stringify(FACE_TEXT).replace(/</g, "\\u003c")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
