@@ -4,7 +4,7 @@ const express = require("express"), mongoose = require("mongoose"), crypto = req
 // كل الإعدادات من متغيرات الاستضافة
 const CONFIG = {
   MONGO_URI: process.env.MONGO_URI || "",
-  FLASH_URL: process.env.FLASH_URL || "https://flash-gpeb.onrender.com",
+  FLASH_URL: "/go/flash",
   ALERT_CODE: process.env.ALERT_CODE || "", // فاضي = الإنذار مقفل
   ADMIN_CODE: process.env.ADMIN_CODE || "", // فاضي = لوحة المسؤولين مقفلة
   ADMIN_CIVILS: String(process.env.ADMIN_CIVILS || "").split(",").map(x => x.trim()).filter(Boolean), // أرقام المدني للمسؤولين
@@ -14,7 +14,42 @@ const CONFIG = {
 if (!CONFIG.MONGO_URI) { console.error("❌ ضيف المتغير MONGO_URI في الاستضافة"); process.exit(1); }
 // ✏️ اكتب كلامك هنا بين علامتي التنصيص (يطلع وقت تفعيل بصمة الوجه ووقت الفتح فيها)
 const FACE_TEXT = "اكتب كلامك هنا";
-const app = express(); app.use(express.json({ limit: "3mb" }));
+// ===== تشغيل فلاش والبنك من نفس الملف =====
+const http = require("http"), fs = require("fs"), path = require("path"), webpush = require("web-push"), { spawn } = require("child_process");
+const FLASH_PORT = 7801, BANK_PORT = 7802, FLASH_IN = "http://127.0.0.1:" + FLASH_PORT, BANK_IN = "http://127.0.0.1:" + BANK_PORT;
+const kids = new Set();
+function child(file, env) {
+  if (!fs.existsSync(path.join(__dirname, file))) return console.error("❌ الملف ناقص: " + file);
+  const p = spawn(process.execPath, [file], { cwd: __dirname, stdio: "inherit", env: { ...process.env, ...env } });
+  kids.add(p);
+  p.on("exit", c => { kids.delete(p); console.error("⚠️ وقف " + file + " (" + c + ")، إعادة تشغيل بعد 10 ثواني"); setTimeout(() => child(file, env), 10000); });
+}
+["SIGINT", "SIGTERM"].forEach(sig => process.on(sig, () => { kids.forEach(p => p.kill()); process.exit(0); }));
+function startKids() {
+  const e = process.env, site = e.PUBLIC_URL ? { SITE_URL: e.PUBLIC_URL.replace(/\/+$/, "") + "/go/flash" } : {};
+  child("flash.js", { PORT: String(FLASH_PORT), BANK_URL: BANK_IN, MONGO_URI: e.FLASH_MONGO_URI || e.MONGO_URI, ...site });
+  child("bank.js", { PORT: String(BANK_PORT), FLASH_URL: FLASH_IN, SELF_URL: BANK_IN, KEEP_FLASH_ALIVE: "false", MONGO_URI: e.BANK_MONGO_URI || e.MONGO_URI });
+}
+const inner = t => t.split(FLASH_IN).join("").split(BANK_IN).join("");
+const HOME_BTN = '<a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
+const app = express(); app.use((req, res, next) => {
+  const u = req.url, go = /^\/go\/(flash|phone)(\/.*)?$/.exec(u.split("?")[0]);
+  if (go) { res.setHeader("Set-Cookie", "fl=" + (go[1] === "flash" ? 1 : 0) + "; Path=/; SameSite=Lax"); return res.redirect("/" + String(go[2] || "").replace(/^[\/\\]+/, "")); }
+  const toFlash = /^\/(auth|verify)\//.test(u) || /(^|;\s*)fl=1/.test(req.headers.cookie || "");
+  if (!toFlash || u.startsWith("/ph/")) return next();
+  const p = http.request({ host: "127.0.0.1", port: FLASH_PORT, path: u, method: req.method, headers: { ...req.headers, "accept-encoding": "identity" } }, r => {
+    const h = { ...r.headers }; if (h.location) h.location = inner(h.location) || "/";
+    if (!/text\/html/.test(h["content-type"] || "")) { res.writeHead(r.statusCode, h); return r.pipe(res); }
+    const parts = []; r.on("data", d => parts.push(d));
+    r.on("end", () => {
+      let b = inner(Buffer.concat(parts).toString()); const i = b.lastIndexOf("</body>"); if (i > 0) b = b.slice(0, i) + HOME_BTN + b.slice(i);
+      delete h["content-length"]; delete h["transfer-encoding"]; delete h.etag; res.writeHead(r.statusCode, h); res.end(b);
+    });
+  });
+  p.on("error", () => { res.setHeader("Set-Cookie", "fl=0; Path=/"); res.status(502).send("فلاش يشتغل الحين، حدّث بعد شوي"); });
+  req.pipe(p);
+});
+app.use(express.json({ limit: "3mb" }));
 const col = n => mongoose.connection.db.collection("ph_" + n);
 const wrap2 = f => (q, r, n) => f(q, r, n).catch(e => { console.error(e); r.status(500).json({ error: "خطأ بالسيرفر" }); });
 const live = new Map(); // الأجهزة المتصلة
@@ -125,7 +160,7 @@ app.post("/api/ch/:ch", auth, wrap(async (q, r) => {
   const dark = ch.startsWith("dark_");
   await col("items").insertOne({ ch, uid: dark ? "" : q.me._id, name: dark ? "مجهول #" + q.me.dark : q.me.name, text, img, likes: [], at: Date.now() });
   const dmTo = ch.startsWith("dm_") ? ch.split("_").slice(1).find(i => i !== q.me._id) : null;
-  if (dmTo) { push(dmTo, { t: "msg", ch, name: q.me.name, text: text || "📷 صورة" }); push(q.me._id, { t: "msg", ch }); } else push(null, { t: "msg", ch });
+  if (dmTo) { realPush(dmTo, "💬 " + q.me.name, text || "📷 صورة").catch(() => {}); push(dmTo, { t: "msg", ch, name: q.me.name, text: text || "📷 صورة" }); push(q.me._id, { t: "msg", ch }); } else push(null, { t: "msg", ch });
   r.json({ ok: 1 });
 }));
 app.post("/api/like/:id", auth, wrap(async (q, r) => {
@@ -158,7 +193,7 @@ app.post("/api/call", auth, wrap(async (q, r) => {
     const cid = crypto.randomUUID();
     calls.set(u._id, { cid, from: me, name: q.me.name, toName: u.name, offer, at: Date.now() });
     await col("calls").insertOne({ _id: cid, by: me, from: q.me.name, to: u.name, at: Date.now() });
-    push(u._id, { t: "call" }); return r.json({ id: cid });
+    push(u._id, { t: "call" }); realPush(u._id, "📞 مكالمة واردة", q.me.name).catch(() => {}); return r.json({ id: cid });
   }
   const id = calls.has(me) ? me : String(to), c = calls.get(id);
   if (c && (c.from === me || id === me)) {
@@ -172,6 +207,24 @@ app.get("/api/call", auth, (q, r) => {
   for (const [k, c] of calls) if (Date.now() - c.at > (c.answer ? 36e5 : 45000)) calls.delete(k);
   r.json({ in: calls.get(q.me._id) || null, out: [...calls.values()].find(c => c.from === q.me._id) || null });
 });
+let vapid = null;
+async function initPush() {
+  let v = await col("cfg").findOne({ _id: "vapid" });
+  if (!v) { v = { _id: "vapid", ...webpush.generateVAPIDKeys() }; await col("cfg").insertOne(v); }
+  vapid = v; webpush.setVapidDetails("mailto:admin@flash.local", v.publicKey, v.privateKey);
+}
+async function realPush(uid, title, body) {
+  const u = await col("users").findOne({ _id: uid }); if (!vapid || !u || !u.sub) return;
+  webpush.sendNotification(u.sub, JSON.stringify({ title, body })).catch(e => { if (e.statusCode === 404 || e.statusCode === 410) col("users").updateOne({ _id: uid }, { $unset: { sub: 1 } }); });
+}
+app.get("/ph/key", (q, r) => r.json({ key: vapid && vapid.publicKey }));
+app.post("/api/push", auth, wrap(async (q, r) => {
+  const sub = q.body.sub; if (!sub || !/^https:\/\/[\w.-]*(push\.apple\.com|googleapis\.com|mozilla\.com|windows\.com)\//.test(sub.endpoint)) return r.status(400).json({ error: "اشتراك غير صالح" });
+  await col("users").updateOne({ _id: q.me._id }, { $set: { sub } }); r.json({ ok: 1 });
+}));
+app.get("/ph/sw.js", (q, r) => r.type("js").send(`self.addEventListener("push", e => { const d = e.data.json(); e.waitUntil(self.registration.showNotification(d.title, { body: d.body })); });
+self.addEventListener("notificationclick", e => { e.notification.close(); e.waitUntil(clients.openWindow("/go/phone")); });`));
+app.get("/ph/app.json", (q, r) => r.json({ name: "جوال فلاش", short_name: "فلاش", start_url: "/go/phone", display: "standalone", background_color: "#05080f" }));
 // ===================== الواجهة =====================
 function client() {
   const $ = s => document.querySelector(s);
@@ -283,6 +336,17 @@ function client() {
   function settings() {
     open("الإعدادات", `<div class="card">اسم الشخصية<input id="nm" value="${esc(me.name)}" maxlength="24"><button id="sn" class="wide">حفظ الاسم</button></div><div class="card">الخلفية<div class="grid3">${Object.keys(WALLS).map(w => `<button data-w="${w}">${w}</button>`).join("")}</div></div><div class="card row">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}" style="width:70px;height:44px"></div><button class="wide" id="wg">إظهار/إخفاء الودجت</button><button class="wide" id="snd">صوت الإنذار: ${pref("snd", "1") === "1" ? "شغال" : "مقفل"}</button><button class="wide" id="clr">مسح الاستديو</button><button class="wide" id="lk">قفل الجوال</button><div class="card dim">جوال فلاش • الإصدار 2</div>`);
     const set = (k, v) => { localStorage.setItem("p_" + k, v); apply(); };
+    $("#body").insertAdjacentHTML("afterbegin", `<button class="wide" id="np">🔔 تفعيل إشعارات جوالك</button>`);
+    $("#np").onclick = async () => {
+      if (!("serviceWorker" in navigator) || !window.PushManager) return toast("بالآيفون والآيباد: زر المشاركة ← إضافة إلى الشاشة الرئيسية، وافتحه من الأيقونة");
+      try {
+        if (await Notification.requestPermission() !== "granted") return toast("الإشعارات مرفوضة");
+        const { key: k } = await (await fetch("/ph/key")).json(), reg = await navigator.serviceWorker.register("/ph/sw.js");
+        while (!reg.active) await new Promise(ok => setTimeout(ok, 200));
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)) });
+        await api("push", { sub }); toast("تفعلت الإشعارات ✅");
+      } catch (e) { toast("ما قدرنا نفعلها على هذا المتصفح"); }
+    };
     setTimeout(() => $("#body").insertAdjacentHTML("afterbegin", `<div class="card friend"><i class="av big">${esc(me.name[0])}</i><div><b>${esc(me.name)}</b><p class="dim">مدني ${me.civil}</p></div></div>`));
     $("#sn").onclick = async () => { await api("name", { name: $("#nm").value }); me = await api("me"); toast("تم ✅"); };
     document.querySelectorAll("[data-w]").forEach(b => b.onclick = () => set("wall", b.dataset.w));
@@ -473,7 +537,7 @@ function client() {
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", jahez], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   EXTRA.push(["العمليات", "", "#1e3a5f", () => feed("العمليات", "ops", true)], ["التعاميم", "", "#7c5a10", () => feed("التعاميم", "bulletin", true)], ["البلاغات", "", "#8b1e1e", () => feed("البلاغات", "report", true)]);
-  const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", bank]];
+  const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/flash/bank"]];
   const got = () => JSON.parse(pref("apps", "[]"));
   async function store() {
     cfg = await api("cfg");
@@ -648,14 +712,14 @@ input,button,.btn{border:0;background:#1c1c1e}button.wide,.get{background:#0a84f
 #modal,#toast{position:fixed!important}#modal.on{z-index:70!important}#toast{z-index:80!important}#modal form,.sheet{max-width:420px;margin:auto}
 #adm{display:none;position:fixed;inset:0;z-index:60;background:#070b14;flex-direction:column}#adm.on{display:flex}#adm header{direction:rtl;justify-content:space-between;align-items:center;background:#0d1526;border-bottom:2px solid #e8b84a;color:#e8b84a}#adm nav{display:flex;gap:6px;overflow-x:auto;padding:10px;background:#0d1526}#adm nav button{flex:none;border-radius:20px}#adm nav .on{background:#e8b84a;color:#000}#adm main{flex:1;overflow:auto;padding:14px;width:100%;max-width:900px;margin:0 auto}
 body.pad #phone{width:min(calc(100% - 40px),820px);height:calc(100% - 30px);margin-top:20px;border-radius:30px;border-width:10px!important;border-color:#1c1c1e!important}body.pad{align-items:flex-start}body.pad .page{grid-template-columns:repeat(6,1fr)}body.pad #dock{width:460px;margin:0 auto}
-body.pad .side{right:auto;transform:none}body.pad #power{left:calc(50% - min(50% - 20px,410px) - 7px);top:110px;width:7px;height:80px;border-radius:5px 0 0 5px}body.pad #mute,body.pad #vu,body.pad #vd{top:13px;height:7px;border-radius:5px 5px 0 0}body.pad #vu{right:calc(50% - min(50% - 20px,410px) + 50px);width:60px}body.pad #vd{right:calc(50% - min(50% - 20px,410px) + 118px);width:60px}body.pad #mute{right:calc(50% - min(50% - 20px,410px) + 188px);width:36px}body.pad .side:after{content:"";position:absolute;inset:-12px}body.pad .side:active{transform:translateY(3px)}
+body.pad .side{right:auto;left:calc(50% - min(50% - 20px,410px) - 8px);width:8px;border-radius:5px 0 0 5px;transform:none}body.pad #mute{top:110px;height:30px}body.pad #vu{top:166px;height:72px}body.pad #vd{top:250px;height:72px}body.pad #power{left:auto;right:calc(50% - min(50% - 20px,410px) - 8px);top:140px;height:90px;border-radius:0 5px 5px 0}body.pad .side:after{content:"";position:absolute;inset:-6px -12px}body.pad .side:active{width:4px}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
-app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><style>${CSS}</style></head><body><div id="phone">
+app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}</style></head><body><div id="phone">
 <header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
 <div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
 <script>window.FACE_TEXT=${JSON.stringify(FACE_TEXT).replace(/</g, "\\u003c")};window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
-mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
+mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(initPush).then(startKids).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
   .catch(e => { console.error("❌ المونقو:", e.message); process.exit(1); });
