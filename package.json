@@ -1,0 +1,15 @@
+{
+  "name": "flash-phone",
+  "version": "2.0.0",
+  "main": "phone_2.js",
+  "scripts": {
+    "start": "node phone.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "mongoose": "^8.9.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
