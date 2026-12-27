@@ -1,4 +1,5 @@
-// ⚡ جوال فلاش — ملف واحد (سيرفر + موقع) | التشغيل: npm i express mongoose && node phone_2.js
+// ⚡ جوال فلاش — ملف واحد (سيرفر + موقع) | التشغيل: npm i express mongoose && node phone_3.js
+// ⚠️ ملاحظة لأي مطور أو ذكاء اصطناعي: ممنوع prompt() و confirm() و alert(). استخدم form() و ask() المصممة داخل الموقع.
 const express = require("express"), mongoose = require("mongoose"), crypto = require("crypto");
 // كل الإعدادات من متغيرات الاستضافة
 const CONFIG = {
@@ -72,6 +73,18 @@ app.post("/api/alarm", (q, r) => {
   alarm = { text: txt(q.body.text, 120), until: Date.now() + 120000 }; r.json({ ok: 1 });
 });
 
+const calls = new Map(); // المستلم => المكالمة
+app.post("/api/call", auth, wrap(async (q, r) => {
+  const { to, offer, answer, end } = q.body, me = q.me._id;
+  if (offer) calls.set(String(to), { from: me, name: q.me.name, offer, at: Date.now() });
+  const id = offer ? String(to) : calls.has(me) ? me : String(to), c = calls.get(id);
+  if (c && (c.from === me || id === me)) { if (answer && id === me) c.answer = answer; if (end) calls.delete(id); }
+  r.json({ ok: 1 });
+}));
+app.get("/api/call", auth, (q, r) => {
+  for (const [k, c] of calls) if (Date.now() - c.at > (c.answer ? 36e5 : 45000)) calls.delete(k);
+  r.json({ in: calls.get(q.me._id) || null, out: [...calls.values()].find(c => c.from === q.me._id) || null });
+});
 // ===================== الواجهة =====================
 function client() {
   const $ = s => document.querySelector(s);
@@ -85,6 +98,15 @@ function client() {
   const stop = () => { clearInterval(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
   const open = (title, html) => { stop(); $("#win").className = "on"; $("#title").textContent = title; $("#body").innerHTML = html; };
   const close = () => { stop(); $("#win").className = ""; };
+  const form = (title, fields, okText) => new Promise(done => {
+    const m = $("#modal");
+    m.innerHTML = `<form><h3>${esc(title)}</h3>${(fields || []).map((f, i) => `<input name="f${i}" type="${f[1] || "text"}" placeholder="${esc(f[0])}" maxlength="120" required ${f[1] === "password" ? 'inputmode="numeric"' : ""}>`).join("")}<button class="wide">${okText || "تم"}</button><button type="button" class="wide" id="no">إلغاء</button></form>`;
+    m.className = "on";
+    const end = v => { m.className = ""; done(v); };
+    m.firstChild.onsubmit = e => { e.preventDefault(); end([...e.target.querySelectorAll("input")].map(x => x.value)); };
+    $("#no").onclick = () => end(null);
+  });
+  const ask = m => form(m, [], "تأكيد");
   // الاستديو (محفوظ بجهازك)
   const db = () => new Promise((ok, no) => { const q = indexedDB.open("flashphone", 1); q.onupgradeneeded = () => q.result.createObjectStore("p", { autoIncrement: true }); q.onsuccess = () => ok(q.result); q.onerror = no; });
   const savePhoto = async d => (await db()).transaction("p", "readwrite").objectStore("p").add(d);
@@ -103,7 +125,7 @@ function client() {
     if (withImg) $("#f").onchange = async e => send(await small(e.target.files[0]));
     await load(); clearInterval(timer); timer = setInterval(load, 4000);
   }
-  async function camera() {
+  async function camera(onShot) {
     open("الكاميرا", `<video id="v" autoplay playsinline muted></video><div class="bar mid"><button id="g">🖼️</button><button id="shot"></button><button id="flip">🔄</button></div>`);
     const start = async () => {
       if (stream) stream.getTracks().forEach(t => t.stop());
@@ -115,7 +137,7 @@ function client() {
     };
     $("#flip").onclick = () => { facing = facing === "user" ? "environment" : "user"; start(); };
     $("#g").onclick = photos;
-    $("#shot").onclick = async () => { const v = $("#v"), c = document.createElement("canvas"); if (!v.videoWidth) return; c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0); await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت بالاستديو ✅"); };
+    $("#shot").onclick = async () => { const v = $("#v"), c = document.createElement("canvas"); if (!v.videoWidth) return; c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0); if (onShot) { const k = Math.min(1, 720 / Math.max(c.width, c.height)), t = document.createElement("canvas"); t.width = c.width * k; t.height = c.height * k; t.getContext("2d").drawImage(c, 0, 0, t.width, t.height); return onShot(t.toDataURL("image/jpeg", .7)); } await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت بالاستديو ✅"); };
     start();
   }
   async function photos() {
@@ -132,12 +154,12 @@ function client() {
   async function bank() {
     me = await api("me");
     open("بنك فلاش", `<div class="idc gold"><small>${esc(me.name)}</small><h1>$${me.bal.toLocaleString("en")}</h1><small>FL ${me._id}</small></div><input id="c" placeholder="مدني المستلم" inputmode="numeric"><input id="a" placeholder="المبلغ" inputmode="numeric"><button id="t" class="wide">تحويل</button>` + me.tx.slice(-20).reverse().map(x => `<div class="card row"><span>${esc(x.t)}</span><b>${x.v}$</b></div>`).join(""));
-    $("#t").onclick = async () => { if (!confirm("تأكيد التحويل؟")) return; await api("transfer", { civil: $("#c").value, amount: $("#a").value }); bank(); };
+    $("#t").onclick = async () => { if (!await ask("تأكيد التحويل؟")) return; await api("transfer", { civil: $("#c").value, amount: $("#a").value }); bank(); };
   }
   function idCard() {
     open("الهوية", `<div class="idc"><small>⚡ فلاش — الهوية الرقمية</small><h1>${esc(me.name)}</h1><p>المدني: ${me.civil}</p></div><button id="sv" class="wide">حفظ البطاقة بالاستديو</button><button id="out" class="wide">تبديل الشخصية</button>`);
     $("#sv").onclick = async () => { const c = document.createElement("canvas"); c.width = 860; c.height = 540; const x = c.getContext("2d"); x.fillStyle = "#0a1628"; x.fillRect(0, 0, 860, 540); x.strokeStyle = "#e8b84a"; x.lineWidth = 8; x.strokeRect(20, 20, 820, 500); x.fillStyle = "#e8b84a"; x.direction = "rtl"; x.textAlign = "right"; x.font = "bold 44px sans-serif"; x.fillText("⚡ فلاش — الهوية الرقمية", 800, 110); x.fillStyle = "#fff"; x.font = "bold 70px sans-serif"; x.fillText(me.name, 800, 280); x.font = "40px sans-serif"; x.fillText("المدني: " + me.civil, 800, 390); await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت ✅"); };
-    $("#out").onclick = () => { if (confirm("بتفقد دخولك لهذي الشخصية، متأكد؟")) { localStorage.removeItem("k"); location.reload(); } };
+    $("#out").onclick = async () => { if (await ask("بتفقد دخولك لهذي الشخصية، متأكد؟")) { localStorage.removeItem("k"); location.reload(); } };
   }
   function dial() {
     open("الهاتف", `<h1 id="n"></h1><div class="grid3 keys">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><button id="call" class="wide">📞 اتصال</button>`);
@@ -155,7 +177,7 @@ function client() {
   }
   // ===== تطبيقات إضافية =====
   const pref = (k, d) => localStorage.getItem("p_" + k) || d;
-  const WALLS = { "أزرق": "radial-gradient(circle at 20% 80%,#1d5c8f,transparent 55%),#0a1628", "ذهبي": "linear-gradient(160deg,#4a3808,#0a0804)", "بنفسجي": "linear-gradient(160deg,#3b1670,#08050f)", "أحمر": "linear-gradient(160deg,#5c0f16,#0b0405)", "أسود": "#000" };
+  const WALLS = { "أزرق": "radial-gradient(120% 60% at 0% 75%,#5ec8d8,transparent 60%),radial-gradient(120% 70% at 100% 100%,#2b6fd6,transparent 60%),radial-gradient(90% 50% at 90% 20%,#7a4fd0,transparent 60%),#081a3a", "ذهبي": "linear-gradient(160deg,#4a3808,#0a0804)", "بنفسجي": "linear-gradient(160deg,#3b1670,#08050f)", "أحمر": "linear-gradient(160deg,#5c0f16,#0b0405)", "أسود": "#000" };
   const apply = () => { $("#phone").style.background = WALLS[pref("wall", "أزرق")]; document.documentElement.style.setProperty("--a", pref("accent", "#e8b84a")); $("#widgets").style.display = pref("wg", "1") === "1" ? "" : "none"; };
   function settings() {
     open("الإعدادات", `<div class="card">اسم الشخصية<input id="nm" value="${esc(me.name)}" maxlength="24"><button id="sn" class="wide">حفظ الاسم</button></div><div class="card">الخلفية<div class="grid3">${Object.keys(WALLS).map(w => `<button data-w="${w}">${w}</button>`).join("")}</div></div><div class="card row">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}" style="width:70px;height:44px"></div><button class="wide" id="wg">إظهار/إخفاء الودجت</button><button class="wide" id="snd">صوت الإنذار: ${pref("snd", "1") === "1" ? "شغال" : "مقفل"}</button><button class="wide" id="clr">مسح الاستديو</button><button class="wide" id="lk">قفل الجوال</button><div class="card dim">جوال فلاش • الإصدار 2</div>`);
@@ -165,8 +187,23 @@ function client() {
     $("#ac").oninput = e => set("accent", e.target.value);
     $("#wg").onclick = () => set("wg", pref("wg", "1") === "1" ? "0" : "1");
     $("#snd").onclick = () => { set("snd", pref("snd", "1") === "1" ? "0" : "1"); settings(); };
-    $("#clr").onclick = async () => { if (!confirm("تمسح كل الصور؟")) return; (await db()).transaction("p", "readwrite").objectStore("p").clear(); toast("انمسحت"); };
-    $("#lk").onclick = () => location.reload();
+    $("#clr").onclick = async () => { if (!await ask("تمسح كل الصور؟")) return; (await db()).transaction("p", "readwrite").objectStore("p").clear(); toast("انمسحت"); };
+    $("#lk").onclick = lock;
+    $("#body").insertAdjacentHTML("afterbegin", `<button class="wide" id="pc">${pref("pin", "") ? "تغيير أو حذف رمز الدخول" : "إضافة رمز دخول"}</button><button class="wide" id="face">${pref("face", "") ? "إلغاء بصمة الوجه" : "تفعيل بصمة الوجه"}</button>`);
+    $("#pc").onclick = async () => {
+      if (pref("pin", "")) { const o = await form("الرمز الحالي", [["الرمز", "password"]]); if (!o) return; if (o[0] !== pref("pin", "")) return toast("الرمز غلط"); }
+      const n = await form("رمز من 4 أرقام (اكتب 0 للحذف)", [["الرمز الجديد", "password"]]); if (!n) return;
+      if (n[0] === "0") { localStorage.removeItem("p_pin"); localStorage.removeItem("p_face"); } else if (/^\d{4}$/.test(n[0])) set("pin", n[0]); else return toast("لازم 4 أرقام");
+      settings();
+    };
+    $("#face").onclick = async () => {
+      if (pref("face", "")) { localStorage.removeItem("p_face"); return settings(); }
+      if (!pref("pin", "")) return toast("أضف رمز دخول أول");
+      try {
+        const c = await navigator.credentials.create({ publicKey: { challenge: rand(), rp: { name: "جوال فلاش" }, user: { id: rand(), name: me.name, displayName: me.name }, pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" } } });
+        set("face", btoa(String.fromCharCode(...new Uint8Array(c.rawId)))); settings();
+      } catch (e) { toast("جهازك أو المتصفح ما قبل بصمة الوجه"); }
+    };
   }
   function calc() {
     open("الحاسبة", `<h1 id="n"></h1><div class="grid3 keys">${"789456123.0C+-×÷=⌫".split("").map(k => `<button>${k}</button>`).join("")}</div>`);
@@ -225,40 +262,125 @@ function client() {
       } catch (e) { toast("اسمح للمايك"); }
     };
   }
-  const APPS = [
-    ["الإعدادات", "⚙️", "#555", settings], ["حراج", "🏷️", "#175", () => feed("حراج — اعرض سلعتك", "haraj", true)], ["الثعبان", "🐍", "#063", snake], ["الرسام", "🎨", "#a3a", paint], ["المسجل", "🎙️", "#933", recorder], ["الحاسبة", "🧮", "#e80", calc], ["الملاحظات", "📝", "#b92", notes], ["الإيقاف", "⏱️", "#333", watch],
-    ["فلاش", "⚡", "#e8b84a", () => location.href = window.FLASH_URL], ["الكاميرا", "📷", "#aab", camera], ["الصور", "🌄", "#e66", photos], ["الطوارئ", "🚨", "#d22", sos],
-    ["سناب", "👻", "#fd0", () => feed("سناب", "snap", true)], ["تيك توك", "🎵", "#111", () => feed("تيك توك", "tiktok", true)], ["إكس", "𝕏", "#000", () => feed("إكس", "x", true)], ["الدارك شات", "🕶️", "#426", dark],
-    ["جاهز", "🛵", "#c23", () => feed("جاهز — اكتب طلبك", "jahez")], ["الجهات", "👤", "#37c", contacts], ["الإنذار", "📢", "#822", alertAdmin],
+  const others = async () => (await api("users")).filter(u => u._id !== me._id);
+  const dm = id => "dm_" + [me._id, id].sort().join("_");
+  async function snap(tab) {
+    tab = tab || "chat";
+    const nav = () => { $("#body").insertAdjacentHTML("beforeend", `<div class="tabs">${[["chat", "💬 الدردشة"], ["cam", "📷"], ["story", "👻 القصص"]].map(t => `<button data-t="${t[0]}">${t[1]}</button>`).join("")}</div>`); document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => snap(b.dataset.t)); };
+    if (tab === "cam") {
+      await camera(img => {
+        open("إرسال السناب", `<img class="full" src="${img}"><button id="st" class="wide">➕ قصتي</button><button id="fr" class="wide">➤ أرسل لصديق</button>`);
+        $("#st").onclick = async () => { await api("ch/snap", { img }); snap("story"); };
+        $("#fr").onclick = async () => { const a = await others(); open("اختر صديق", a.map(u => `<div class="card" data-u="${u._id}">${esc(u.name)}</div>`).join("")); document.querySelectorAll("[data-u]").forEach(e => e.onclick = async () => { await api("ch/" + dm(e.dataset.u), { img }); feed("دردشة", dm(e.dataset.u), true); }); };
+      });
+      return nav();
+    }
+    if (tab === "story") {
+      const a = (await api("ch/snap")).filter(x => x.img && Date.now() - x.at < 864e5);
+      open("القصص", a.map((x, i) => `<div class="card friend" data-i="${i}"><i class="ring" style="background-image:url(${esc(x.img)})"></i><b>${esc(x.name)}</b></div>`).join("") || "<p class='dim'>ما فيه قصص</p>");
+      document.querySelectorAll("[data-i]").forEach(e => e.onclick = () => { const x = a[e.dataset.i], v = $("#story"); v.innerHTML = `<div class="prog"></div><b>${esc(x.name)}</b><img src="${esc(x.img)}">`; v.className = "on"; const off = () => { v.className = ""; clearTimeout(t); }, t = setTimeout(off, 5000); v.onclick = off; });
+    } else {
+      const a = await others();
+      open("سناب", a.map(u => `<div class="card friend" data-u="${u._id}"><i class="ring">👻</i><div><b>${esc(u.name)}</b><p class="dim">اضغط للدردشة</p></div></div>`).join(""));
+      document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => feed(e.querySelector("b").textContent, dm(e.dataset.u), true));
+    }
+    nav();
+  }
+  let vol = 0.5, pc = null, mic = null, ringing = false, peer = "";
+  const beep = (f, len) => { if (!ac || pref("mute", "0") === "1") return; const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.value = vol * .5; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + len); };
+  const hang = tell => { if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
+  const callUI = (name, state, answer) => { const c = $("#call"); c.innerHTML = `<h1>${esc(name)}</h1><p id="cs">${state}</p><audio id="au" autoplay></audio><div>${answer ? '<button id="yes">📞</button>' : ""}<button id="end">✖</button></div>`; c.className = "on"; $("#end").onclick = () => hang(true); };
+  async function makePeer() {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+    pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    mic.getTracks().forEach(t => pc.addTrack(t, mic));
+    pc.ontrack = e => { $("#au").srcObject = e.streams[0]; };
+  }
+  const ready = async d => { await pc.setLocalDescription(d); await new Promise(ok => { if (pc.iceGatheringState === "complete") return ok(); pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && ok(); setTimeout(ok, 2500); }); return pc.localDescription; };
+  async function call(u) {
+    if (pc) return; peer = u._id; callUI(u.name, "جاري الاتصال...");
+    try { await makePeer(); await api("call", { to: peer, offer: await ready(await pc.createOffer()) }); } catch (e) { hang(); toast("اسمح للمايك"); }
+  }
+  async function phoneApp() {
+    const a = await others();
+    open("الاتصالات", a.map(u => `<div class="card row" data-u="${u._id}"><b>${esc(u.name)}</b>📞</div>`).join("") + `<button class="wide" id="kp">لوحة الأرقام</button>`);
+    document.querySelectorAll("[data-u]").forEach((e, i) => e.onclick = () => call(a[i]));
+    $("#kp").onclick = dial;
+  }
+  setInterval(async () => {
+    if (!me) return;
+    try {
+      const c = await api("call");
+      if (c.in && !c.in.answer && !pc && !ringing) { ringing = true; peer = c.in.from; const offer = c.in.offer; callUI(c.in.name, "مكالمة واردة", true); $("#yes").onclick = async () => { try { $("#yes").remove(); ringing = false; await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); $("#cs").textContent = "متصل"; } catch (e) { hang(true); } }; }
+      else if (c.out && c.out.answer && pc && !pc.remoteDescription) { await pc.setRemoteDescription(c.out.answer); $("#cs").textContent = "متصل"; }
+      else if ((pc || ringing) && !c.in && !c.out) hang();
+      if (ringing) beep(880, .6);
+    } catch (e) {}
+  }, 2000);
+  const BASE = [
+    ["فلاش", "⚡", "#e8b84a", () => location.href = window.FLASH_URL], ["ستور فلاش", "🛍️", "#07f", store], ["الإعدادات", "⚙️", "#555", settings], ["الكاميرا", "📷", "#aab", () => camera()], ["الصور", "🌄", "#e66", photos], ["سناب", "👻", "#fd0", () => snap()],
+    ["تيك توك", "🎵", "#111", () => feed("تيك توك", "tiktok", true)], ["إكس", "𝕏", "#000", () => feed("إكس", "x", true)], ["جاهز", "🛵", "#c23", () => feed("جاهز — اكتب طلبك", "jahez")], ["الدارك شات", "🕶️", "#426", dark], ["الطوارئ", "🚨", "#d22", sos], ["الجهات", "👤", "#37c", contacts],
   ];
-  const DOCK = [["الهاتف", "📞", "#2b5", dial], ["الرسائل", "💬", "#2b5", contacts], ["الهوية", "🪪", "#123", idCard], ["البنك", "🏛️", "#145", bank]];
+  const EXTRA = [["حراج", "🏷️", "#175", () => feed("حراج", "haraj", true)], ["الثعبان", "🐍", "#063", snake], ["الرسام", "🎨", "#a3a", paint], ["المسجل", "🎙️", "#933", recorder], ["الحاسبة", "🧮", "#e80", calc], ["الملاحظات", "📝", "#b92", notes], ["الإيقاف", "⏱️", "#333", watch], ["الإنذار", "📢", "#822", alertAdmin]];
+  const DOCK = [["الهاتف", "📞", "#2b5", phoneApp], ["الرسائل", "💬", "#2b5", contacts], ["الهوية", "🪪", "#123", idCard], ["البنك", "🏛️", "#145", bank]];
+  const got = () => JSON.parse(pref("apps", "[]"));
+  function store() {
+    open("ستور فلاش", EXTRA.map((a, i) => `<div class="card row"><span class="app"><i style="background:${a[2]}">${a[1]}</i></span><b>${a[0]}</b><button data-g="${i}">${got().includes(a[0]) ? "فتح" : "تحميل"}</button></div>`).join(""));
+    document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => {
+      const a = EXTRA[b.dataset.g]; if (got().includes(a[0])) return a[3]();
+      b.disabled = true; b.className = "ringload"; let p = 0;
+      const t = setInterval(() => { p += 4; b.style.setProperty("--p", p + "%"); if (p < 100) return; clearInterval(t); localStorage.setItem("p_apps", JSON.stringify([...new Set([...got(), a[0]])])); b.className = ""; b.disabled = false; b.textContent = "فتح"; home(); beep(1200, .15); }, 80);
+    });
+  }
+  const icons = (el, list) => { el.innerHTML = list.map(a => `<div class="app"><i style="background:${a[2]}">${a[1]}</i><span>${a[0]}</span></div>`).join(""); [...el.children].forEach((e, i) => e.onclick = () => Promise.resolve(list[i][3]()).catch(() => {})); };
   function home() {
-    const d = new Date();
+    const d = new Date(), all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 12);
     $("#widgets").innerHTML = `<div class="wg"><b>لوس سانتوس</b><h1>27°</h1>☀️ مشمس</div><div class="wg"><b>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</b><h1>${d.getDate()}</h1>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</div>`;
-    [["#apps", APPS], ["#dock", DOCK]].forEach(([s, list]) => { $(s).innerHTML = list.map(a => `<div class="app"><i style="background:${a[2]}">${a[1]}</i><span>${a[0]}</span></div>`).join(""); [...$(s).children].forEach((e, i) => e.onclick = () => Promise.resolve(list[i][3]()).catch(() => {})); });
+    $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
+    [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 12, i * 12 + 12)));
+    $("#dots").textContent = pages > 1 ? "• ".repeat(pages) : "";
+    icons($("#dock"), DOCK);
   }
-  async function unlock() {
-    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-    try { if (key) me = await api("me"); } catch (e) {}
-    if (!me) { const name = prompt("اسم شخصيتك"); if (!name) return; me = await api("register", { name }); key = me.key; localStorage.setItem("k", key); }
-    $("#lock").remove(); home(); apply();
+  const rand = () => crypto.getRandomValues(new Uint8Array(32));
+  function enter() { $("#lock").className = "off"; home(); apply(); }
+  async function faceUnlock() {
+    try { await navigator.credentials.get({ publicKey: { challenge: rand(), userVerification: "required", allowCredentials: [{ type: "public-key", id: Uint8Array.from(atob(pref("face", "")), c => c.charCodeAt(0)) }] } }); enter(); } catch (e) { toast("استخدم الرمز"); }
   }
-  let hold; const fp = $("#fp");
-  fp.onpointerdown = () => { fp.classList.add("scan"); hold = setTimeout(unlock, 900); };
-  fp.onpointerup = fp.onpointerleave = () => { fp.classList.remove("scan"); clearTimeout(hold); };
+  function lock() {
+    close(); hang(!!pc);
+    const l = $("#lock"), pin = pref("pin", ""); let typed = "";
+    l.className = ""; l.innerHTML = `<h1>${new Date().toTimeString().slice(0, 5)}</h1><p id="dots2">${pin ? "أدخل الرمز" : "اضغط للفتح"}</p>${pin ? `<div class="grid3 keys" dir="ltr">${"123456789".split("").map(k => `<button>${k}</button>`).join("")}<span></span><button>0</button></div>` : '<button id="in">فتح الجوال</button>'}${pref("face", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
+    if (!pin) $("#in").onclick = async () => {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      try { if (key && !me) me = await api("me"); } catch (e) {}
+      if (!me) { const n = await form("أهلاً بك في جوال فلاش", [["اسم شخصيتك"]], "ابدأ"); if (!n) return; me = await api("register", { name: n[0] }); key = me.key; localStorage.setItem("k", key); }
+      enter();
+    };
+    else {
+      const boot = async () => { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (!me) me = await api("me"); };
+      l.querySelectorAll(".keys button").forEach(b => b.onclick = async () => { typed += b.textContent; $("#dots2").textContent = "●".repeat(typed.length); if (typed.length < 4) return; if (typed === pin) { await boot(); enter(); } else { typed = ""; toast("الرمز غلط"); } });
+      if ($("#fid")) $("#fid").onclick = async () => { await boot(); faceUnlock(); };
+    }
+  }
+  const hud = t => { const h = $("#hud"); h.innerHTML = t; h.className = "on"; clearTimeout(h.t); h.t = setTimeout(() => h.className = "", 1400); };
+  const volume = d => { vol = Math.min(1, Math.max(0, vol + d)); hud(`🔊<div class="vbar"><div style="width:${vol * 100}%"></div></div>`); beep(700, .12); };
+  $("#vu").onclick = () => volume(.1); $("#vd").onclick = () => volume(-.1);
+  $("#mute").onclick = () => { const m = pref("mute", "0") === "1" ? "0" : "1"; localStorage.setItem("p_mute", m); hud(m === "1" ? "🔕 صامت" : "🔔 عام"); };
+  $("#power").onclick = () => { const o = $("#off"); if (o.className) { o.className = ""; lock(); } else { close(); hang(!!pc); o.className = "on"; } };
+  lock();
   $("#close").onclick = close; $("#homebar").onclick = close;
   setInterval(() => $("#clock").textContent = new Date().toTimeString().slice(0, 5), 1000);
   setInterval(async () => {
     try {
       const a = await (await fetch("/api/alarm")).json(), el = $("#alarm"); el.textContent = a.text ? "🚨 " + a.text + " 🚨" : ""; el.className = a.text ? "on" : "";
-      if (a.text && a.text + a.until !== seen && ac && pref("snd", "1") === "1") { seen = a.text + a.until; for (let i = 0; i < 6; i++) { const o = ac.createOscillator(); o.type = "square"; o.frequency.value = i % 2 ? 600 : 900; o.connect(ac.destination); o.start(ac.currentTime + i * .35); o.stop(ac.currentTime + i * .35 + .3); } }
+      if (a.text && a.text + a.until !== seen && ac && pref("snd", "1") === "1" && pref("mute", "0") !== "1") { seen = a.text + a.until; for (let i = 0; i < 6; i++) { const o = ac.createOscillator(); o.type = "square"; o.frequency.value = i % 2 ? 600 : 900; const g = ac.createGain(); g.gain.value = vol; o.connect(g); g.connect(ac.destination); o.start(ac.currentTime + i * .35); o.stop(ac.currentTime + i * .35 + .3); } }
     } catch (e) {}
   }, 4000);
 }
 
 const CSS = `*{box-sizing:border-box;margin:0;font-family:system-ui;-webkit-user-select:none;user-select:none}input{user-select:text;-webkit-user-select:text}
 body{background:#05080f;color:#fff;display:flex;justify-content:center;height:100dvh;overflow:hidden}
-#phone{position:relative;width:min(100%,400px);height:100%;overflow:hidden;border:3px solid var(--a,#e8b84a);border-radius:42px;background:radial-gradient(circle at 20% 80%,#1d5c8f,transparent 55%),#0a1628;display:flex;flex-direction:column}
+#phone{position:relative;width:min(calc(100% - 16px),400px);height:100%;overflow:hidden;border:3px solid var(--a,#e8b84a);border-radius:42px;background:radial-gradient(circle at 20% 80%,#1d5c8f,transparent 55%),#0a1628;display:flex;flex-direction:column}
 header{display:flex;justify-content:space-between;padding:12px 24px;direction:ltr;font-weight:700}
 #alarm{display:none}#alarm.on{display:block;background:#d40000;text-align:center;padding:12px;font-weight:800;animation:blink .7s infinite alternate;z-index:9}@keyframes blink{to{background:#500}}
 #widgets{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:10px 16px}.wg{background:#ffffff1c;border:1px solid #ffffff33;border-radius:24px;padding:14px}
@@ -276,12 +398,21 @@ video{width:100%;height:calc(100% - 90px);object-fit:cover;border-radius:18px}.m
 textarea{width:100%;height:100%;background:#16161c;color:#fff;border:0;border-radius:14px;padding:12px;font-size:16px}canvas{display:block;width:100%;max-width:340px;margin:0 auto 8px;border-radius:14px;touch-action:none}audio{width:100%;margin-bottom:8px}#n{font-size:36px}
 #lock{position:absolute;inset:0;z-index:20;background:#05080f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30px}#lock h1{color:var(--a,#e8b84a);font-size:46px}
 #fp{font-size:60px;width:110px;height:110px;display:grid;place-items:center;border-radius:50%;border:3px solid var(--a,#e8b84a);touch-action:none;-webkit-touch-callout:none}#fp.scan{box-shadow:0 0 45px var(--a,#e8b84a);transition:box-shadow .9s}
+.side{position:absolute;right:calc(50% - min(50% - 8px,200px) - 7px);width:7px;background:#c9a85a;border:0;border-radius:0 5px 5px 0;padding:0;transition:transform .12s;z-index:40}.side:active{transform:translateX(-5px)}#power{top:90px;height:70px}#mute{top:180px;height:32px}#vu{top:226px;height:52px}#vd{top:288px;height:52px}
+#off,#hud,#modal,#call,#story{display:none;position:absolute;inset:0;z-index:25}#off.on{display:block;background:#000;animation:fade .3s}@keyframes fade{from{opacity:0}}
+#hud.on{display:block;inset:50px 60px auto;background:#222e;border-radius:18px;padding:12px;text-align:center}.vbar{height:7px;background:#555;border-radius:9px;margin-top:8px;direction:ltr}.vbar div{height:100%;background:#fff;border-radius:9px}
+#modal.on{display:flex;align-items:center;padding:22px;background:#000a;backdrop-filter:blur(8px);z-index:28}#modal form{width:100%;text-align:center;background:#111a2e;border:1px solid var(--a,#e8b84a);border-radius:26px;padding:20px}#modal h3{margin-bottom:14px}
+#call.on{display:flex;flex-direction:column;align-items:center;justify-content:space-around;background:linear-gradient(#1b3a5c,#05080f)}#call button{width:70px;height:70px;border-radius:50%;margin:0 18px;background:#d33}#call #yes{background:#2b5}
+#story.on{display:block;background:#000;padding:16px}#story img{width:100%;height:85%;object-fit:contain}.prog{height:3px;background:#fff;animation:grow 5s linear}@keyframes grow{from{width:0}}
+#apps{display:flex!important;overflow-x:auto;scroll-snap-type:x mandatory;padding:0!important}.page{flex:0 0 100%;scroll-snap-align:start;display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:14px;align-content:start}#dots{text-align:center}
+.tabs{display:flex;justify-content:space-around;position:sticky;bottom:-12px;background:#07070a;padding:8px}.friend{display:flex;gap:10px;align-items:center}.ring{width:52px;height:52px;border-radius:50%;border:3px solid #a4f;display:grid;place-items:center;background-size:cover;font-style:normal}.full{width:100%;border-radius:16px;margin-bottom:8px}
+.ringload{width:44px;height:44px;border-radius:50%;font-size:0;background:conic-gradient(#07f var(--p,0%),#333 0)}#lock.off{display:none}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
 app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><style>${CSS}</style></head><body><div id="phone">
-<header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
+<header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
-<div id="lock"><h1>⚡ فلاش</h1><div id="fp">👆</div><p>ثبّت إصبعك لفتح الجوال</p></div><div id="toast"></div></div>
+<div id="lock"></div><div id="story"></div><div id="call"></div><div id="modal"></div><div id="hud"></div><div id="off"></div><div id="toast"></div></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
 <script>window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
