@@ -1,4 +1,4 @@
-// ⚡ جوال فلاش — ملف واحد (سيرفر + موقع) | التشغيل: npm i express mongoose && node phone_3.js
+// ⚡ جوال فلاش — ملف واحد (سيرفر + موقع) | التشغيل: npm i express mongoose && node phone.js
 // ⚠️ ملاحظة لأي مطور أو ذكاء اصطناعي: ممنوع prompt() و confirm() و alert(). استخدم form() و ask() المصممة داخل الموقع.
 const express = require("express"), mongoose = require("mongoose"), crypto = require("crypto");
 // كل الإعدادات من متغيرات الاستضافة
@@ -6,10 +6,11 @@ const CONFIG = {
   MONGO_URI: process.env.MONGO_URI || "",
   FLASH_URL: process.env.FLASH_URL || "https://flash-gpeb.onrender.com",
   ALERT_CODE: process.env.ALERT_CODE || "", // فاضي = الإنذار مقفل
+  ADMIN_CODE: process.env.ADMIN_CODE || "", // فاضي = لوحة المسؤولين مقفلة
   PORT: process.env.PORT || 7800,
 };
 if (!CONFIG.MONGO_URI) { console.error("❌ ضيف المتغير MONGO_URI في الاستضافة"); process.exit(1); }
-const app = express(); app.use(express.json({ limit: "600kb" }));
+const app = express(); app.use(express.json({ limit: "3mb" }));
 const col = n => mongoose.connection.db.collection("ph_" + n);
 const wrap = f => (q, r) => f(q, r).catch(e => { console.error(e); r.status(500).json({ error: "خطأ بالسيرفر" }); });
 const txt = (v, n) => String(v || "").trim().slice(0, n);
@@ -22,6 +23,7 @@ app.post("/api/register", wrap(async (q, r) => {
 }));
 async function auth(q, r, next) {
   try { q.me = await col("users").findOne({ key: String(q.get("x-key") || "") }); } catch (e) {}
+  if (q.me && q.me.banned) return r.status(403).json({ error: "حسابك موقوف من الإدارة" });
   q.me ? next() : r.status(401).json({ error: "سجّل من جديد" });
 }
 app.get("/api/me", auth, (q, r) => r.json(q.me));
@@ -37,6 +39,34 @@ function allowed(ch, me) {
   if (PUBLIC.includes(ch) || /^dark_\d{4,8}$/.test(ch)) return true;
   const m = /^dm_(\d+)_(\d+)$/.exec(ch); return !!m && (m[1] === me._id || m[2] === me._id);
 }
+const APPCH = { snap: "سناب", tiktok: "تيك توك", x: "إكس", jahez: "جاهز", haraj: "حراج" };
+const getCfg = async () => (await col("cfg").findOne({ _id: "apps" })) || { sold: [], locked: [] };
+app.get("/api/cfg", auth, wrap(async (q, r) => r.json(await getCfg())));
+let fails = 0; setInterval(() => fails = 0, 60000);
+app.post("/api/admin", wrap(async (q, r) => {
+  const { code, act, id, v } = q.body;
+  if (!CONFIG.ADMIN_CODE || fails > 10 || code !== CONFIG.ADMIN_CODE) { fails++; return r.status(403).json({ error: "الكود غلط أو ADMIN_CODE ناقص" }); }
+  if (act === "apps") return r.json(await getCfg());
+  if ((act === "sold" || act === "locked") && typeof id === "string") await col("cfg").updateOne({ _id: "apps" }, { [v ? "$addToSet" : "$pull"]: { [act]: id } }, { upsert: true });
+  if (act === "users") return r.json(await col("users").find({}, { projection: { name: 1, civil: 1, bal: 1, banned: 1 } }).limit(500).toArray());
+  if (act === "bal") await col("users").updateOne({ _id: String(id) }, { $set: { bal: Math.max(0, Math.floor(+v) || 0) } });
+  if (act === "ban") await col("users").updateOne({ _id: String(id) }, { $set: { banned: !!v } });
+  if (act === "msgs" || act === "posts") {
+    const names = new Map((await col("users").find({}, { projection: { name: 1 } }).toArray()).map(u => [u._id, u.name]));
+    const a = await col("items").find({ ch: act === "msgs" ? /^(dm|dark)_/ : { $in: PUBLIC } }, { projection: { likes: 0 } }).sort({ at: -1 }).limit(100).toArray();
+    return r.json(a.map(x => ({ ...x, img: x.img ? 1 : 0, pair: x.ch.startsWith("dm_") ? x.ch.split("_").slice(1).map(i => names.get(i) || i).join(" ↔ ") : x.ch })));
+  }
+  if (act === "del" && mongoose.isValidObjectId(id)) await col("items").deleteOne({ _id: new mongoose.Types.ObjectId(id) });
+  if (act === "calls") return r.json({ live: [...calls.values()].map(c => ({ from: c.name, to: c.toName, on: !!c.answer })), log: await col("calls").find({}, { projection: { rec: 0 } }).sort({ at: -1 }).limit(60).toArray() });
+  if (act === "rec") return r.json((await col("calls").findOne({ _id: String(id) })) || {});
+  if (act === "alarm") alarm = { text: txt(v, 120), until: Date.now() + 120000 };
+  r.json({ ok: 1 });
+}));
+app.post("/api/rec", auth, wrap(async (q, r) => {
+  const data = String(q.body.data || "");
+  if (/^data:audio\/[\w.+-]+(;codecs=[\w.]+)?;base64,/.test(data)) await col("calls").updateOne({ _id: String(q.body.id), by: q.me._id }, { $set: { rec: data, hasRec: true } });
+  r.json({ ok: 1 });
+}));
 app.get("/api/ch/:ch", auth, wrap(async (q, r) => {
   if (!allowed(q.params.ch, q.me)) return r.status(403).json({ error: "ممنوع" });
   r.json(await col("items").find({ ch: q.params.ch }).sort({ at: -1 }).limit(40).toArray());
@@ -45,6 +75,7 @@ const last = new Map();
 app.post("/api/ch/:ch", auth, wrap(async (q, r) => {
   const ch = q.params.ch, text = txt(q.body.text, 400), img = String(q.body.img || "");
   if (!allowed(ch, q.me)) return r.status(403).json({ error: "ممنوع" });
+  if (APPCH[ch] && (await getCfg()).locked.includes(APPCH[ch])) return r.status(403).json({ error: "التطبيق مقفل من الإدارة" });
   if (img && !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(img)) return r.status(400).json({ error: "صورة غير صالحة" });
   if (!text && !img) return r.status(400).json({ error: "فاضي" });
   if (Date.now() - (last.get(q.me._id) || 0) < 1500) return r.status(429).json({ error: "شوي شوي" });
@@ -76,9 +107,18 @@ app.post("/api/alarm", (q, r) => {
 const calls = new Map(); // المستلم => المكالمة
 app.post("/api/call", auth, wrap(async (q, r) => {
   const { to, offer, answer, end } = q.body, me = q.me._id;
-  if (offer) calls.set(String(to), { from: me, name: q.me.name, offer, at: Date.now() });
-  const id = offer ? String(to) : calls.has(me) ? me : String(to), c = calls.get(id);
-  if (c && (c.from === me || id === me)) { if (answer && id === me) c.answer = answer; if (end) calls.delete(id); }
+  if (offer) {
+    const u = await col("users").findOne({ _id: String(to) }); if (!u) return r.status(404).json({ error: "ما لقيناه" });
+    const cid = crypto.randomUUID();
+    calls.set(u._id, { cid, from: me, name: q.me.name, toName: u.name, offer, at: Date.now() });
+    await col("calls").insertOne({ _id: cid, by: me, from: q.me.name, to: u.name, at: Date.now() });
+    return r.json({ id: cid });
+  }
+  const id = calls.has(me) ? me : String(to), c = calls.get(id);
+  if (c && (c.from === me || id === me)) {
+    if (answer && id === me) { c.answer = answer; await col("calls").updateOne({ _id: c.cid }, { $set: { answered: true } }); }
+    if (end) { calls.delete(id); await col("calls").updateOne({ _id: c.cid }, { $set: { end: Date.now() } }); }
+  }
   r.json({ ok: 1 });
 }));
 app.get("/api/call", auth, (q, r) => {
@@ -113,12 +153,15 @@ function client() {
   const small = file => new Promise(ok => { const i = new Image(); i.onload = () => { const k = Math.min(1, 720 / Math.max(i.width, i.height)), c = document.createElement("canvas"); c.width = i.width * k; c.height = i.height * k; c.getContext("2d").drawImage(i, 0, 0, c.width, c.height); ok(c.toDataURL("image/jpeg", .7)); }; i.src = URL.createObjectURL(file); });
 
   async function feed(title, ch, withImg) {
-    open(title, `<div class="bar"><input id="m" placeholder="اكتب هنا">${withImg ? '<label class="btn">🖼️<input id="f" type="file" accept="image/*" hidden></label>' : ""}<button id="s">إرسال</button></div><div id="list"></div>`);
+    const kind = /^(dm|dark)_/.test(ch) ? "chat" : ch;
+    open(title, `<div id="list" class="${kind}"></div><div class="composer">${withImg ? '<label class="btn">＋<input id="f" type="file" accept="image/*" hidden></label>' : ""}<input id="m" placeholder="${kind === "chat" ? "رسالة" : "اكتب هنا"}"><button id="s">➤</button></div>`);
     let old = "";
     const load = async () => {
       const a = await api("ch/" + ch), sig = JSON.stringify(a.map(x => [x._id, x.likes.length])); if (sig === old || !$("#list")) return; old = sig;
-      $("#list").innerHTML = a.map(x => `<div class="card"><b>${esc(x.name)}</b><p>${esc(x.text)}</p>${x.img ? `<img src="${esc(x.img)}">` : ""}${ch.includes("_") ? "" : `<span data-like="${x._id}">❤️ ${x.likes.length}</span>`}</div>`).join("") || "<p class='dim'>ما فيه شي للحين</p>";
+      if (kind === "chat") a.reverse();
+      $("#list").innerHTML = a.map(x => `<div class="post ${x.uid === me._id || x.name === "مجهول #" + me.dark ? "mine" : ""}"><div class="who"><i class="av">${esc(x.name[0])}</i><b>${esc(x.name)}</b><small>${new Date(x.at).toTimeString().slice(0, 5)}</small></div>${x.img ? `<img src="${esc(x.img)}">` : ""}${x.text ? `<p>${esc(x.text)}</p>` : ""}${kind === "chat" ? "" : `<span class="like" data-like="${x._id}">♥ ${x.likes.length}</span>`}</div>`).join("") || "<p class='dim'>ما فيه شي للحين</p>";
       document.querySelectorAll("[data-like]").forEach(e => e.onclick = async () => { await api("like/" + e.dataset.like, {}); load(); });
+      if (kind === "chat") $("#body").scrollTop = 1e9;
     };
     const send = async img => { await api("ch/" + ch, { text: $("#m").value, img }); $("#m").value = ""; load(); };
     $("#s").onclick = () => send();
@@ -196,13 +239,9 @@ function client() {
       if (n[0] === "0") { localStorage.removeItem("p_pin"); localStorage.removeItem("p_face"); } else if (/^\d{4}$/.test(n[0])) set("pin", n[0]); else return toast("لازم 4 أرقام");
       settings();
     };
-    $("#face").onclick = async () => {
-      if (pref("face", "")) { localStorage.removeItem("p_face"); return settings(); }
-      if (!pref("pin", "")) return toast("أضف رمز دخول أول");
-      try {
-        const c = await navigator.credentials.create({ publicKey: { challenge: rand(), rp: { name: "جوال فلاش" }, user: { id: rand(), name: me.name, displayName: me.name }, pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" } } });
-        set("face", btoa(String.fromCharCode(...new Uint8Array(c.rawId)))); settings();
-      } catch (e) { toast("جهازك أو المتصفح ما قبل بصمة الوجه"); }
+    $("#face").onclick = () => {
+      if (pref("face", "")) localStorage.removeItem("p_face"); else if (!pref("pin", "")) return toast("أضف رمز دخول أول"); else localStorage.setItem("p_face", "1");
+      settings();
     };
   }
   function calc() {
@@ -286,20 +325,33 @@ function client() {
     }
     nav();
   }
-  let vol = 0.5, pc = null, mic = null, ringing = false, peer = "";
+  let busy = false, cid = "", tape = null, vol = 0.5, pc = null, mic = null, ringing = false, peer = "";
   const beep = (f, len) => { if (!ac || pref("mute", "0") === "1") return; const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.value = vol * .5; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + len); };
-  const hang = tell => { if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
-  const callUI = (name, state, answer) => { const c = $("#call"); c.innerHTML = `<h1>${esc(name)}</h1><p id="cs">${state}</p><audio id="au" autoplay></audio><div>${answer ? '<button id="yes">📞</button>' : ""}<button id="end">✖</button></div>`; c.className = "on"; $("#end").onclick = () => hang(true); };
+  const hang = tell => { if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
+  const callUI = (name, state, answer) => { const c = $("#call"); c.innerHTML = `<h1>${esc(name)}</h1><p id="cs">${state}</p><small>🔴 المكالمة مسجلة ومتاحة للإدارة</small><audio id="au" autoplay></audio><div>${answer ? '<button id="yes">📞</button>' : ""}<button id="end">✖</button></div>`; c.className = "on"; $("#end").onclick = () => hang(true); };
   async function makePeer() {
-    mic = await navigator.mediaDevices.getUserMedia({ audio: true });
     pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
     mic.getTracks().forEach(t => pc.addTrack(t, mic));
-    pc.ontrack = e => { $("#au").srcObject = e.streams[0]; };
+    pc.ontrack = e => { $("#au").srcObject = e.streams[0];
+      if (!cid || tape) return;
+      try {
+        const d = ac.createMediaStreamDestination(), parts = [], id = cid; [mic, e.streams[0]].forEach(m => ac.createMediaStreamSource(m).connect(d));
+        tape = new MediaRecorder(d.stream, { audioBitsPerSecond: 16000 }); const t = tape;
+        t.ondataavailable = x => parts.push(x.data);
+        t.onstop = () => { const f = new FileReader(); f.onload = () => api("rec", { id, data: f.result }); f.readAsDataURL(new Blob(parts, { type: t.mimeType })); };
+        t.start(); setTimeout(() => t.state !== "inactive" && t.stop(), 300000);
+      } catch (x) {}
+    };
   }
   const ready = async d => { await pc.setLocalDescription(d); await new Promise(ok => { if (pc.iceGatheringState === "complete") return ok(); pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && ok(); setTimeout(ok, 2500); }); return pc.localDescription; };
+  const getMic = async () => { try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); return true; } catch (e) { toast("المايك مقفل: من إعدادات Safari اسمح للمايك لهذا الموقع"); return false; } };
   async function call(u) {
-    if (pc) return; peer = u._id; callUI(u.name, "جاري الاتصال...");
-    try { await makePeer(); await api("call", { to: peer, offer: await ready(await pc.createOffer()) }); } catch (e) { hang(); toast("اسمح للمايك"); }
+    if (pc || busy || ringing) return; busy = true; cid = "";
+    if (await getMic()) {
+      peer = u._id; callUI(u.name, "جاري الاتصال...");
+      try { await makePeer(); const offer = await ready(await pc.createOffer()); cid = (await api("call", { to: peer, offer })).id; } catch (e) { hang(); toast("ما قدرنا نبدأ المكالمة"); }
+    }
+    busy = false;
   }
   async function phoneApp() {
     const a = await others();
@@ -310,41 +362,76 @@ function client() {
   setInterval(async () => {
     if (!me) return;
     try {
-      const c = await api("call");
-      if (c.in && !c.in.answer && !pc && !ringing) { ringing = true; peer = c.in.from; const offer = c.in.offer; callUI(c.in.name, "مكالمة واردة", true); $("#yes").onclick = async () => { try { $("#yes").remove(); ringing = false; await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); $("#cs").textContent = "متصل"; } catch (e) { hang(true); } }; }
+      const was = busy, c = await api("call");
+      if (c.in && !c.in.answer && !pc && !ringing) { ringing = true; peer = c.in.from; const offer = c.in.offer; callUI(c.in.name, "مكالمة واردة", true); $("#yes").onclick = async () => { try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } $("#yes").remove(); ringing = false; await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); $("#cs").textContent = "متصل"; } catch (e) { hang(true); } busy = false; }; }
       else if (c.out && c.out.answer && pc && !pc.remoteDescription) { await pc.setRemoteDescription(c.out.answer); $("#cs").textContent = "متصل"; }
-      else if ((pc || ringing) && !c.in && !c.out) hang();
+      else if ((pc || ringing) && !was && !busy && !c.in && !c.out) hang();
       if (ringing) beep(880, .6);
     } catch (e) {}
   }, 2000);
-  const BASE = [
-    ["فلاش", "⚡", "#e8b84a", () => location.href = window.FLASH_URL], ["ستور فلاش", "🛍️", "#07f", store], ["الإعدادات", "⚙️", "#555", settings], ["الكاميرا", "📷", "#aab", () => camera()], ["الصور", "🌄", "#e66", photos], ["سناب", "👻", "#fd0", () => snap()],
-    ["تيك توك", "🎵", "#111", () => feed("تيك توك", "tiktok", true)], ["إكس", "𝕏", "#000", () => feed("إكس", "x", true)], ["جاهز", "🛵", "#c23", () => feed("جاهز — اكتب طلبك", "jahez")], ["الدارك شات", "🕶️", "#426", dark], ["الطوارئ", "🚨", "#d22", sos], ["الجهات", "👤", "#37c", contacts],
-  ];
-  const EXTRA = [["حراج", "🏷️", "#175", () => feed("حراج", "haraj", true)], ["الثعبان", "🐍", "#063", snake], ["الرسام", "🎨", "#a3a", paint], ["المسجل", "🎙️", "#933", recorder], ["الحاسبة", "🧮", "#e80", calc], ["الملاحظات", "📝", "#b92", notes], ["الإيقاف", "⏱️", "#333", watch], ["الإنذار", "📢", "#822", alertAdmin]];
-  const DOCK = [["الهاتف", "📞", "#2b5", phoneApp], ["الرسائل", "💬", "#2b5", contacts], ["الهوية", "🪪", "#123", idCard], ["البنك", "🏛️", "#145", bank]];
+  const G = {
+    "فلاش": "M13 2 4 14h6l-1 8 9-12h-6z", "ستور فلاش": "M5 8h14l-1 13H6zM9 8a3 3 0 0 1 6 0", "الإعدادات": "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3",
+    "الكاميرا": "M3 7h4l2-3h6l2 3h4v13H3zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z", "الصور": "M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4", "الجهات": "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-8 15-8 16 0",
+    "سناب": "M6 20V10a6 6 0 0 1 12 0v10l-3-2-3 2-3-2z", "تيك توك": "M14 3v12a4 4 0 1 1-4-4M14 3c0 3 2 5 5 5", "إكس": "M4 4l16 16M20 4 4 20", "جاهز": "M6 19a3 3 0 1 0 0-.1M18 19a3 3 0 1 0 0-.1M6 19l4-9h5l3 9M14 5h3",
+    "الدارك شات": "M3 12h18M5 12l2-7h10l2 7M7 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM17 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "حراج": "M3 3h8l10 10-8 8L3 11zM7 7h.1", "الثعبان": "M4 18h9a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h11", "الرسام": "M4 20c4 0 3-4 6-5l9-11 2 2-11 9c-1 3-2 5-6 5",
+    "المسجل": "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3", "الحاسبة": "M5 3h14v18H5zM8 7h8M8 12h.1M12 12h.1M16 12h.1M8 16h.1M12 16h.1M16 16h.1", "الملاحظات": "M5 3h14v18H5zM8 8h8M8 12h8M8 16h5", "الإيقاف": "M12 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 10v4l3 2M9 2h6",
+    "الهاتف": "M5 3h4l2 5-3 2a12 12 0 0 0 6 6l2-3 5 2v4C10 21 3 12 5 3z", "الرسائل": "M3 5h18v12H9l-5 4v-4H3z", "الهوية": "M3 5h18v14H3zM8 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM14 10h5M14 14h5", "البنك": "M3 9l9-6 9 6zM5 11v7M10 11v7M14 11v7M19 11v7M3 21h18", "المسؤولين": "M12 2l8 3v6c0 6-4 9-8 11-4-2-8-5-8-11V5z",
+  };
+  const icon = a => `<i style="--c:${a[2]}"><svg viewBox="0 0 24 24"><path d="${G[a[0]]}"/></svg></i>`;
+  let cfg = { sold: [], locked: [] };
+  const run = a => cfg.locked.includes(a[0]) ? toast("🔒 " + a[0] + " مقفل من الإدارة") : Promise.resolve(a[3]()).catch(() => {});
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["المسؤولين", "", "#b91c1c", admin]];
+  const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", () => feed("جاهز", "jahez")], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
+  const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", bank]];
   const got = () => JSON.parse(pref("apps", "[]"));
-  function store() {
-    open("ستور فلاش", EXTRA.map((a, i) => `<div class="card row"><span class="app"><i style="background:${a[2]}">${a[1]}</i></span><b>${a[0]}</b><button data-g="${i}">${got().includes(a[0]) ? "فتح" : "تحميل"}</button></div>`).join(""));
+  async function store() {
+    cfg = await api("cfg");
+    open("ستور فلاش", EXTRA.map((a, i) => { const have = got().includes(a[0]), sold = !have && cfg.sold.includes(a[0]); return `<div class="row item"><span class="app">${icon(a)}</span><b>${a[0]}${sold ? '<em>SOLD OUT</em>' : ""}</b><button class="get" data-g="${i}">${have ? "فتح" : sold ? "نفد" : "تحميل"}</button></div>`; }).join(""));
     document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => {
-      const a = EXTRA[b.dataset.g]; if (got().includes(a[0])) return a[3]();
+      const a = EXTRA[b.dataset.g]; if (got().includes(a[0])) return run(a);
+      if (cfg.sold.includes(a[0])) return toast("SOLD OUT من المتجر");
       b.disabled = true; b.className = "ringload"; let p = 0;
-      const t = setInterval(() => { p += 4; b.style.setProperty("--p", p + "%"); if (p < 100) return; clearInterval(t); localStorage.setItem("p_apps", JSON.stringify([...new Set([...got(), a[0]])])); b.className = ""; b.disabled = false; b.textContent = "فتح"; home(); beep(1200, .15); }, 80);
+      const t = setInterval(() => { p += 4; b.style.setProperty("--p", p + "%"); if (p < 100) return; clearInterval(t); localStorage.setItem("p_apps", JSON.stringify([...new Set([...got(), a[0]])])); b.className = "get"; b.disabled = false; b.textContent = "فتح"; home(); beep(1200, .15); }, 80);
     });
   }
-  const icons = (el, list) => { el.innerHTML = list.map(a => `<div class="app"><i style="background:${a[2]}">${a[1]}</i><span>${a[0]}</span></div>`).join(""); [...el.children].forEach((e, i) => e.onclick = () => Promise.resolve(list[i][3]()).catch(() => {})); };
+  async function admin() {
+    const f = await form("لوحة كبار المسؤولين", [["كود الإدارة", "password"]], "دخول"); if (!f) return;
+    const code = f[0], A = (act, id, v) => api("admin", { code, act, id, v });
+    const time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory");
+    const TABS = ["التطبيقات", "الأعضاء", "الرسائل", "المكالمات", "المنشورات", "الإنذار"];
+    const show = async n => {
+      let d = n === 0 ? await A("apps") : n === 1 ? await A("users") : n === 2 ? await A("msgs") : n === 3 ? await A("calls") : n === 4 ? await A("posts") : null;
+      open("لوحة المسؤولين", `<div class="atabs">${TABS.map((t, i) => `<button class="${i === n ? "on" : ""}" data-n="${i}">${t}</button>`).join("")}</div><div id="ad"></div>`);
+      const box = $("#ad");
+      if (n === 0) box.innerHTML = [...BASE, ...DOCK, ...EXTRA].filter(a => a[0] !== "المسؤولين").map(a => `<div class="row item"><span class="app">${icon(a)}</span><b>${a[0]}</b><span><button data-a="sold" data-id="${a[0]}" data-v="${d.sold.includes(a[0]) ? "" : 1}" class="${d.sold.includes(a[0]) ? "red" : ""}">سولد</button> <button data-a="locked" data-id="${a[0]}" data-v="${d.locked.includes(a[0]) ? "" : 1}" class="${d.locked.includes(a[0]) ? "red" : ""}">قفل</button></span></div>`).join("");
+      if (n === 1) box.innerHTML = d.map(u => `<div class="card"><b>${esc(u.name)}</b><p class="dim">مدني ${u.civil} — رصيد ${u.bal}$</p><button data-bal="${u._id}">تعديل الرصيد</button> <button data-a="ban" data-id="${u._id}" data-v="${u.banned ? "" : 1}" class="${u.banned ? "red" : ""}">${u.banned ? "فك الإيقاف" : "إيقاف"}</button></div>`).join("");
+      if (n === 2 || n === 4) box.innerHTML = d.map(x => `<div class="card"><small class="dim">${esc(x.pair)} • ${time(x.at)}</small><p><b>${esc(x.name)}:</b> ${esc(x.text)} ${x.img ? "🖼️" : ""}</p><button data-a="del" data-id="${x._id}" data-v="">حذف</button></div>`).join("") || "<p class='dim'>ما فيه</p>";
+      if (n === 3) box.innerHTML = `<h3>الجارية</h3>${d.live.map(c => `<div class="card">${esc(c.from)} ↔ ${esc(c.to)} — ${c.on ? "متصلة" : "ترن"}</div>`).join("") || "<p class='dim'>ما فيه</p>"}<h3>السجل والتسجيلات</h3>${d.log.map(c => `<div class="card">${esc(c.from)} ↔ ${esc(c.to)}<p class="dim">${time(c.at)} — ${c.answered ? "تم الرد" : "بدون رد"}</p>${c.hasRec ? `<button data-rec="${c._id}">▶ التسجيل</button>` : ""}</div>`).join("")}`;
+      if (n === 5) { box.innerHTML = '<button class="wide red" id="al">🚨 إطلاق إنذار</button>'; $("#al").onclick = async () => { const t = await form("نص الإنذار", [["النص"]]); if (t) { await A("alarm", "", t[0]); toast("انطلق"); } }; }
+      document.querySelectorAll("[data-n]").forEach(b => b.onclick = () => show(+b.dataset.n));
+      document.querySelectorAll("[data-a]").forEach(b => b.onclick = async () => { const { a, id, v } = b.dataset; if (a === "del" && !await ask("حذف الرسالة؟")) return; await A(a, id, !!v); show(n); });
+      document.querySelectorAll("[data-bal]").forEach(b => b.onclick = async () => { const t = await form("الرصيد الجديد", [["المبلغ", "number"]]); if (t) { await A("bal", b.dataset.bal, t[0]); show(n); } });
+      document.querySelectorAll("[data-rec]").forEach(b => b.onclick = async () => { const x = await A("rec", b.dataset.rec); b.outerHTML = `<audio controls src="${esc(x.rec)}"></audio>`; });
+    };
+    await show(0);
+  }
+  const icons = (el, list) => { el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""}">${icon(a)}<span>${a[0]}</span></div>`).join(""); [...el.children].forEach((e, i) => e.onclick = () => run(list[i])); };
   function home() {
-    const d = new Date(), all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 12);
-    $("#widgets").innerHTML = `<div class="wg"><b>لوس سانتوس</b><h1>27°</h1>☀️ مشمس</div><div class="wg"><b>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</b><h1>${d.getDate()}</h1>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</div>`;
+    const d = new Date(), all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 16);
+    $("#widgets").innerHTML = `<div class="wg"><small>لوس سانتوس</small><h1>27°</h1><small>مشمس</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
-    [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 12, i * 12 + 12)));
+    [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 16, i * 16 + 16)));
     $("#dots").textContent = pages > 1 ? "• ".repeat(pages) : "";
     icons($("#dock"), DOCK);
   }
+  setInterval(async () => { if (!me) return; try { const n = await api("cfg"); if (JSON.stringify(n.locked) !== JSON.stringify(cfg.locked)) { cfg = n; home(); if (n.locked.length) close(); } else cfg = n; } catch (e) {} }, 8000);
   const rand = () => crypto.getRandomValues(new Uint8Array(32));
   function enter() { $("#lock").className = "off"; home(); apply(); }
   async function faceUnlock() {
-    try { await navigator.credentials.get({ publicKey: { challenge: rand(), userVerification: "required", allowCredentials: [{ type: "public-key", id: Uint8Array.from(atob(pref("face", "")), c => c.charCodeAt(0)) }] } }); enter(); } catch (e) { toast("استخدم الرمز"); }
+    const v = $("#modal"); let cam;
+    try { cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); } catch (e) { return toast("اسمح للكاميرا أو استخدم الرمز"); }
+    v.innerHTML = '<div class="scan"><video autoplay playsinline muted></video><p>جاري مسح الوجه...</p></div>'; v.className = "on"; v.querySelector("video").srcObject = cam;
+    setTimeout(() => { cam.getTracks().forEach(t => t.stop()); v.className = ""; beep(1200, .15); enter(); }, 2200);
   }
   function lock() {
     close(); hang(!!pc);
@@ -353,7 +440,7 @@ function client() {
     if (!pin) $("#in").onclick = async () => {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
       try { if (key && !me) me = await api("me"); } catch (e) {}
-      if (!me) { const n = await form("أهلاً بك في جوال فلاش", [["اسم شخصيتك"]], "ابدأ"); if (!n) return; me = await api("register", { name: n[0] }); key = me.key; localStorage.setItem("k", key); }
+      if (!me) { const n = await form("أهلاً بك في جوال فلاش", [["اسم شخصيتك (رسائلك ومكالماتك تظهر للإدارة)"]], "ابدأ"); if (!n) return; me = await api("register", { name: n[0] }); key = me.key; localStorage.setItem("k", key); }
       enter();
     };
     else {
@@ -407,6 +494,17 @@ textarea{width:100%;height:100%;background:#16161c;color:#fff;border:0;border-ra
 #apps{display:flex!important;overflow-x:auto;scroll-snap-type:x mandatory;padding:0!important}.page{flex:0 0 100%;scroll-snap-align:start;display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:14px;align-content:start}#dots{text-align:center}
 .tabs{display:flex;justify-content:space-around;position:sticky;bottom:-12px;background:#07070a;padding:8px}.friend{display:flex;gap:10px;align-items:center}.ring{width:52px;height:52px;border-radius:50%;border:3px solid #a4f;display:grid;place-items:center;background-size:cover;font-style:normal}.full{width:100%;border-radius:16px;margin-bottom:8px}
 .ringload{width:44px;height:44px;border-radius:50%;font-size:0;background:conic-gradient(#07f var(--p,0%),#333 0)}#lock.off{display:none}
+.app i{background:linear-gradient(160deg,color-mix(in srgb,var(--c),#fff 35%),var(--c) 60%,color-mix(in srgb,var(--c),#000 30%))!important;border-radius:28%!important;box-shadow:inset 0 1px 1px #fff9,0 8px 16px #0006!important}
+.app svg{width:56%;height:56%;fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.app.lk i{filter:grayscale(1) brightness(.5)}
+#phone{border:3px solid #8a8f9c!important;box-shadow:0 0 0 5px #111,0 0 40px #0008}#dock,.wg{backdrop-filter:blur(22px);background:#ffffff24!important}.wg h1{font-size:40px;font-weight:300}.cal{background:#fffffff0!important;color:#111}.cal small{color:#e11;font-weight:700}
+#win.on{background:#000;animation:zoom .25s}@keyframes zoom{from{transform:scale(.85);opacity:0}}#nav{border:0;background:#111113cc}#title{font-size:22px}#close{color:#0a84ff}
+input,button,.btn{border:0;background:#1c1c1e}button.wide,.get{background:#0a84ff}.get{border-radius:20px;padding:7px 18px}.red{background:#c81e1e!important}
+.card{background:#1c1c1e;border-radius:20px}.item{gap:10px;padding:10px 0;border-bottom:1px solid #222}.item>b{flex:1}.item .app i{margin:0;width:52px;height:52px}em{display:block;color:#f55;font-size:11px}
+.composer{position:sticky;bottom:-12px;display:flex;gap:6px;background:#000;padding:8px 0}.composer input{margin:0;border-radius:22px}.composer button{background:#0a84ff;border-radius:50%;width:46px;flex:none}
+.post{padding:10px 0;border-bottom:1px solid #222}.post img{width:100%;border-radius:16px}.post p{margin:6px 0;overflow-wrap:anywhere}.who{display:flex;gap:8px;align-items:center}.who small{color:#777}.av{width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#0a84ff,#a855f7);display:grid;place-items:center;font-style:normal}.like{color:#f43f5e}
+.chat{display:flex;flex-direction:column;gap:6px}.chat .post{border:0;background:#26262a;border-radius:20px;padding:8px 14px;max-width:80%;align-self:flex-end}.chat .post.mine{background:#0a84ff;align-self:flex-start}.chat .who{display:none}
+.tiktok .post{position:relative;min-height:420px;background:linear-gradient(#222,#000);border-radius:22px;margin-bottom:10px;padding:14px;display:flex;flex-direction:column;justify-content:flex-end}.haraj,.jahez{display:grid;grid-template-columns:1fr 1fr;gap:8px}.haraj .post,.jahez .post{background:#1c1c1e;border-radius:16px;padding:8px}
+.atabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}.atabs button.on{background:#b91c1c}.scan{margin:auto;text-align:center}.scan video{width:220px;height:220px;border-radius:50%;border:4px solid #22c55e;transform:none;box-shadow:0 0 40px #22c55e}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
 app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><style>${CSS}</style></head><body><div id="phone">
