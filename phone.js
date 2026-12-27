@@ -53,7 +53,7 @@ function allowed(ch, me) {
   const m = /^dm_(\d+)_(\d+)$/.exec(ch); return !!m && (m[1] === me._id || m[2] === me._id);
 }
 const APPCH = { snap: "سناب", tiktok: "تيك توك", x: "إكس", jahez: "جاهز", haraj: "حراج" };
-const getCfg = async () => (await col("cfg").findOne({ _id: "apps" })) || { sold: [], locked: [] };
+const getCfg = async () => ({ sold: [], locked: [], ...(await col("cfg").findOne({ _id: "apps" })) });
 app.get("/api/cfg", auth, wrap(async (q, r) => r.json(await getCfg())));
 let fails = 0; setInterval(() => fails = 0, 60000);
 app.post("/api/admin", wrap(async (q, r) => {
@@ -485,7 +485,7 @@ function client() {
     const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
     if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
     const nt = n.notice; if (nt && nt.text && (!nt.to || nt.to === me._id) && pref("seen", "") !== String(nt.at) && Date.now() - nt.at < 864e5) { localStorage.setItem("p_seen", nt.at); const b = $("#notif"); b.innerHTML = `<b>⚡ إدارة فلاش</b><p>${esc(nt.text)}</p>`; b.className = "on"; beep(1000, .3); b.onclick = () => b.className = ""; setTimeout(() => b.className = "", 8000); }
-    if (JSON.stringify(n.locked) !== JSON.stringify(cfg.locked)) { cfg = n; home(); if (n.locked.length) close(); } else cfg = n; } catch (e) {} }, 8000);
+    if (JSON.stringify(n.locked) !== JSON.stringify(cfg.locked)) { cfg = n; home(); if (n.locked.length && $("#win").dataset.app !== "لوحة المسؤولين") close(); } else cfg = n; } catch (e) {} }, 8000);
   const rand = () => crypto.getRandomValues(new Uint8Array(32));
   function enter() { $("#lock").className = "off"; home(); apply(); }
   const faceIntro = () => new Promise(done => {
