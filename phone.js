@@ -281,7 +281,11 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
     const c = cyLive().find(x => x.cid === b.cid); if (!c || c.ids.includes(q.me._id)) return no("المكالمة انتهت");
     const old = cySig.get(b.cid);
     if (old && old.mon !== q.me._id) return no("فيه مسؤول ثاني يستمع على هذي المكالمة");
-    if (!old) { cySig.set(c.cid, { mon: q.me._id, sid: String(now), legs: {} }); await log("استمع لمكالمة " + c.name); }
+    if (!old) {
+      cySig.set(c.cid, { mon: q.me._id, sid: String(now), legs: {} });
+      await log("استمع لمكالمة " + c.name);
+      c.ids.forEach(id => realPush(id, "🎧 الأمن السيبراني", "الأمن السيبراني يستمع الآن على مكالمتك").catch(() => {}));
+    }
   }
   if (b.act === "answer") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id && s.legs[b.uid]) s.legs[b.uid].answer = b.sdp; }
   if (b.act === "unlisten") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id) cySig.delete(b.cid); }
