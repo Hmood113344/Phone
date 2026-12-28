@@ -7490,8 +7490,16 @@ function bankSignToken(payload) {
     return body + "." + crypto.createHmac("sha256", bankKey()).update(body).digest("base64url");
 }
 // زر «بنك فلاش»: يرجّع رابط دخول موقّع (يعيش دقيقة وينستخدم مرة وحدة)
-// الجوال يسأل: هل صاحب هذي الجلسة من كبار المسؤولين؟
-app.get("/ph-boss", (req, res) => res.json({ boss: !!(req.isAuthenticated && req.isAuthenticated() && (isSeniorAdmin(req.user.id) || isOwnerUid(req.user.id))) }));
+// الجوال يسأل: مين صاحب هذي الجلسة؟ وهل هو من كبار المسؤولين؟
+app.get("/ph-me", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+        if (!req.isAuthenticated || !req.isAuthenticated()) return res.json({ in: false });
+        const uid = req.user.id, p = await Personnel.findOne({ discord: uid }, { registeredName: 1, rank: 1 }).lean();
+        if (!p || !p.registeredName) return res.json({ in: false });
+        res.json({ in: true, uid: String(uid), name: p.registeredName, rank: p.rank || "", boss: !!(isSeniorAdmin(uid) || isOwnerUid(uid)) });
+    } catch (e) { res.status(500).json({ error: "تعذر" }); }
+});
 app.get("/api/bank/sso", ensureAuth, async (req, res) => {
     try {
         if (!bankKey()) return res.status(503).json({ error: "البنك غير مربوط بعد — لازم تضبط INTERNAL_API_KEY على فلاش والبنك" });
