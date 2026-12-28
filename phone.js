@@ -140,6 +140,38 @@ app.post("/api/name", auth, wrap(async (q, r) => {
   const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسم" });
   await col("users").updateOne({ _id: q.me._id }, { $set: { name } }); r.json({ ok: 1 });
 }));
+// ===== يوتيوب (بحث) =====
+const ytCache = new Map();
+app.get("/api/yt", auth, wrap(async (q, r) => {
+  const s = txt(q.query.q, 80).toLowerCase(), key = process.env.YT_KEY;
+  if (!key) return r.status(503).json({ error: "البحث مو مفعل، الصق رابط المقطع" });
+  if (!s) return r.json([]);
+  const hit = ytCache.get(s); if (hit && Date.now() - hit.at < 86400000) return r.json(hit.v);
+  const res = await fetch("https://www.googleapis.com/youtube/v3/search?" + new URLSearchParams({ part: "snippet", type: "video", videoEmbeddable: "true", safeSearch: "strict", maxResults: "15", q: s, key }));
+  if (!res.ok) return r.status(503).json({ error: "خلص حد البحث اليوم أو المفتاح غلط، الصق الرابط" });
+  const v = ((await res.json()).items || []).map(i => ({ id: i.id.videoId, t: i.snippet.title, c: i.snippet.channelTitle, img: i.snippet.thumbnails.medium.url }));
+  if (ytCache.size > 300) ytCache.clear(); ytCache.set(s, { v, at: Date.now() }); r.json(v);
+}));
+// ===== الموسيقى (يرفعها كبار المسؤولين) =====
+app.get("/api/songs", auth, wrap(async (q, r) => r.json(await col("songs").find({}, { projection: { data: 0 } }).sort({ at: -1 }).toArray())));
+app.post("/api/song", auth, async (q, r, n) => (await isBoss(q)) ? n() : r.status(403).json({ error: "لكبار المسؤولين فقط" }),
+  express.raw({ type: "application/octet-stream", limit: "12mb" }), wrap(async (q, r) => {
+  if (!Buffer.isBuffer(q.body) || !q.body.length) return r.status(400).json({ error: "ملف فاضي" });
+  await col("songs").insertOne({ _id: String(rnd(8)), name: txt(q.query.name, 60) || "أغنية", data: q.body, at: Date.now() }); r.json({ ok: 1 });
+}));
+app.post("/api/songdel", auth, wrap(async (q, r) => {
+  if (!(await isBoss(q))) return r.status(403).json({ error: "لكبار المسؤولين فقط" });
+  await col("songs").deleteOne({ _id: String(q.body.id) }); r.json({ ok: 1 });
+}));
+app.get("/song/:id", wrap(async (q, r) => {
+  const x = await col("songs").findOne({ _id: String(q.params.id) }); if (!x) return r.sendStatus(404);
+  const b = Buffer.from(x.data.buffer), m = /bytes=(\d*)-(\d*)/.exec(q.headers.range || "");
+  r.set({ "Content-Type": "audio/mpeg", "Accept-Ranges": "bytes" });
+  if (!m) return r.send(b);
+  const start = m[1] ? +m[1] : Math.max(0, b.length - +m[2]), end = Math.min(m[1] && m[2] ? +m[2] : b.length - 1, b.length - 1);
+  if (start > end) return r.status(416).end();
+  r.status(206).set("Content-Range", `bytes ${start}-${end}/${b.length}`).send(b.subarray(start, end + 1));
+}));
 app.get("/api/users", auth, wrap(async (q, r) => r.json(await col("users").find({}, { projection: { name: 1, civil: 1 } }).limit(500).toArray())));
 
 // القنوات: عامة + خاصة (dm بين شخصين، والدارك بكود)
@@ -313,7 +345,7 @@ function client() {
   loadWeather(); setInterval(loadWeather, 900000);
   const stop = () => { cur = null; clearInterval(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
   const open = (title, html) => { stop(); $("#win").className = "on"; $("#title").textContent = title; $("#win").dataset.app = title; $("#body").innerHTML = html; };
-  const close = () => { stop(); $("#win").className = ""; };
+  const close = () => { stop(); if ($("#yp")) $("#yp").innerHTML = ""; $("#win").className = ""; };
   const form = (title, fields, okText) => new Promise(done => {
     const m = $("#modal");
     m.innerHTML = `<form><h3>${esc(title)}</h3>${(fields || []).map((f, i) => `<input name="f${i}" type="${f[1] || "text"}" placeholder="${esc(f[0])}" maxlength="120" required ${f[1] === "password" ? 'inputmode="numeric"' : ""}>`).join("")}<button class="wide">${okText || "تم"}</button><button type="button" class="wide" id="no">إلغاء</button></form>`;
@@ -606,10 +638,42 @@ function client() {
     "المسجل": "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3", "الحاسبة": "M5 3h14v18H5zM8 7h8M8 12h.1M12 12h.1M16 12h.1M8 16h.1M12 16h.1M16 16h.1", "الملاحظات": "M5 3h14v18H5zM8 8h8M8 12h8M8 16h5", "الإيقاف": "M12 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 10v4l3 2M9 2h6",
     "الهاتف": "M5 3h4l2 5-3 2a12 12 0 0 0 6 6l2-3 5 2v4C10 21 3 12 5 3z", "الرسائل": "M3 5h18v12H9l-5 4v-4H3z", "الهوية": "M3 5h18v14H3zM8 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM14 10h5M14 14h5", "البنك": "M3 9l9-6 9 6zM5 11v7M10 11v7M14 11v7M19 11v7M3 21h18", "المسؤولين": "M12 2l8 3v6c0 6-4 9-8 11-4-2-8-5-8-11V5z",
   };
+  G["يوتيوب"] = "M3 6h18v12H3zM10 9l5 3-5 3z"; G["الموسيقى"] = "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0";
+  const player = new Audio(); let songs = [], now = -1;
+  const playSong = i => { if (!songs.length) return; now = (i + songs.length) % songs.length; player.src = "/song/" + songs[now]._id; player.play().catch(() => {}); paintSongs(); };
+  player.onended = () => playSong(now + 1);
+  player.onplay = player.onpause = () => paintSongs();
+  function paintSongs() {
+    const el = $("#sl"); if (!el) return;
+    el.innerHTML = songs.map((x, i) => `<div class="trk ${i === now ? "on" : ""}" data-s="${i}"><i>${i === now && !player.paused ? "❚❚" : "▶"}</i><b>${esc(x.name)}</b></div>`).join("") || "<p class='dim'>ما فيه أغاني للحين</p>";
+    el.querySelectorAll("[data-s]").forEach(e => e.onclick = () => +e.dataset.s !== now ? playSong(+e.dataset.s) : player.paused ? player.play() : player.pause());
+    $("#np").textContent = now < 0 ? "اختر أغنية" : songs[now].name;
+  }
+  async function music() {
+    open("الموسيقى", `<div class="hero">🎵<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><div id="sl"></div>`);
+    const playing = now >= 0 && songs[now] && songs[now]._id;
+    songs = await api("songs"); now = songs.findIndex(x => x._id === playing);
+    $("#pv").onclick = () => playSong(now - 1); $("#nx").onclick = () => playSong(now + 1);
+    $("#pp").onclick = () => now < 0 ? playSong(0) : player.paused ? player.play() : player.pause();
+    paintSongs();
+  }
+  const ytId = t => (/(?:youtu\.be\/|[?&]v=|shorts\/|embed\/)([\w-]{11})/.exec(t) || [])[1];
+  const plain = t => new DOMParser().parseFromString(String(t), "text/html").documentElement.textContent;
+  function youtube() {
+    open("يوتيوب", `<div id="yp"></div><div class="ybar"><input id="yq" placeholder="ابحث أو الصق رابط"><button id="yg">بحث</button></div><div id="yl"></div>`);
+    const play = id => { player.pause(); $("#yp").innerHTML = `<iframe src="https://www.youtube.com/embed/${id}?playsinline=1&autoplay=1" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`; };
+    $("#yg").onclick = async () => {
+      const t = $("#yq").value.trim(), id = ytId(t); if (id) return play(id);
+      const list = await api("yt?q=" + encodeURIComponent(t));
+      $("#yl").innerHTML = list.map(v => `<div class="yv" data-y="${esc(v.id)}"><img src="${esc(v.img)}"><b>${esc(plain(v.t))}</b><small>${esc(plain(v.c))}</small></div>`).join("") || "<p class='dim'>ما فيه نتائج</p>";
+      document.querySelectorAll("[data-y]").forEach(e => e.onclick = () => { play(e.dataset.y); $("#body").scrollTop = 0; });
+    };
+    $("#yq").onkeydown = e => { if (e.key === "Enter") $("#yg").click(); };
+  }
   const icon = a => `<i style="--c:${a[2]}"><svg viewBox="0 0 24 24"><path d="${G[a[0]]}"/></svg></i>`;
   let cfg = { sold: [], locked: [] };
   const run = a => cfg.locked.includes(a[0]) ? toast("🔒 " + a[0] + " مقفل من الإدارة") : Promise.resolve(a[3]()).catch(() => {});
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts]];
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الموسيقى", "", "#fc3c5c", music]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", jahez], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
   const got = () => JSON.parse(pref("apps", "[]"));
@@ -626,7 +690,7 @@ function client() {
   async function admin() {
     if (!me.admin) return toast("لكبار المسؤولين فقط");
     const A = (act, id, v) => api("admin", { act, id, v }), time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory", { hour12: true });
-    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"]];
+    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"],["music","🎵","الموسيقى"]];
     const LOG = { sold: "سولد اوت", locked: "قفل تطبيق", bal: "تعديل رصيد", ban: "إيقاف عضو", del: "حذف منشور", alarm: "إنذار", maint: "صيانة", noreg: "التسجيل", notice: "إشعار", gift: "منحة للكل", sgift: "منحة قطاع", wipe: "مسح قناة", deluser: "حذف عضو", setpin: "تعيين رمز", civil: "تغيير رقم" };
     const btn = (label, a, id, v, cls) => `<button class="${cls || ""}" data-a="${a}" data-id="${esc(id || "")}" data-v="${v || ""}">${label}</button>`;
     const ask_ = (label, k, id, cls) => `<button class="${cls || ""}" data-do="${k}" data-id="${esc(id || "")}">${label}</button>`;
@@ -635,6 +699,7 @@ function client() {
     const card = u => `<div class="mcard"><div class="row"><i class="av big">${esc(u.name[0])}</i><div class="grow"><b>${esc(u.name)}</b><small>${esc(u.rank || "—")} • ${esc(u.unit || "بدون قطاع")}</small><small>الرقم ${u.civil} • ${u.bal}$</small></div><span class="tag ${u.banned ? "bad" : ""}">${u.banned ? "موقوف" : "نشط"}</span></div><div class="acts2">${ask_("💰 الرصيد", "bal", u._id)}${ask_("🔢 الرقم", "civil", u._id)}${ask_("🔑 رمز", "setpin", u._id)}${ask_("📣 إشعار", "notice", u._id)}${btn(u.banned ? "✅ فك" : "⛔ إيقاف", "ban", u._id, u.banned ? "" : 1)}${btn("🗑️ حذف", "deluser", u._id, "", "red")}</div></div>`;
     const show = async page => {
       const need = { home: "stats", users: "users", units: "users", money: "users", sec: "users", apps: "apps", sys: "apps", msgs: "msgs", posts: "posts", calls: "calls", logs: "logs" }[page];
+      const list = page === "music" ? await api("songs") : [];
       const d = need ? await A(need) : null;
       const adm = $("#adm"), title = P.find(p => p[0] === page);
       adm.innerHTML = `<header><b>⚡ فلاش — كبار المسؤولين</b><button id="ax">✕</button></header><nav>${P.map(p => `<button class="${p[0] === page ? "on" : ""}" data-n="${p[0]}">${p[1]} ${p[2]}</button>`).join("")}</nav><main><h2>${title[1]} ${title[2]}</h2><div id="ad"></div></main>`; adm.className = "on";
@@ -645,8 +710,23 @@ function client() {
       if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالاسم أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.civil} ${u.unit || ""}`.includes(q)).map(card).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
       if (page === "units") box.innerHTML = units.map(n => `<div class="mcard"><b>🏢 ${esc(n)}</b><small>${users.filter(u => u.unit === n).map(u => esc(u.name)).join("، ")}</small><div class="acts2">${ask_("📣 إشعار للقطاع", "notice", "u:" + n)}${ask_("💰 منحة للقطاع", "sgift", n)}</div></div>`).join("") || empty;
       if (page === "apps") box.innerHTML = [...BASE, ...DOCK, ...EXTRA].map(a => `<div class="mcard row"><span class="app">${icon(a)}</span><b class="grow">${a[0]}</b>${btn("سولد اوت", "sold", a[0], d.sold.includes(a[0]) ? "" : 1, d.sold.includes(a[0]) ? "red" : "")}${btn("قفل", "locked", a[0], d.locked.includes(a[0]) ? "" : 1, d.locked.includes(a[0]) ? "red" : "")}</div>`).join("");
-      if (page === "msgs" || page === "posts") box.innerHTML = d.map(x => `<div class="mcard"><div class="row"><span class="tag">${esc(x.pair)}</span><small>${time(x.at)}</small></div><p><b>${esc(x.name)}:</b> ${esc(x.text)} ${x.img ? "🖼️" : ""}</p>${btn("حذف", "del", x._id, "", "red")}</div>`).join("") || empty;
-      if (page === "calls") box.innerHTML = `<h3>الجارية</h3>${d.live.map(c => `<div class="mcard">🟢 ${esc(c.from)} ↔ ${esc(c.to)} — ${c.on ? "متصلة" : "ترن"}</div>`).join("") || empty}<h3>السجل والتسجيلات</h3>${d.log.map(c => `<div class="mcard"><b>${esc(c.from)} ↔ ${esc(c.to)}</b><small>${time(c.at)} • ${c.answered ? "تم الرد" : "فائتة"}</small>${c.hasRec ? `<button data-rec="${c._id}">▶ التسجيل</button>` : ""}</div>`).join("")}`;
+      const av = n => `<i class="av">${esc(String(n || "؟")[0])}</i>`;
+      if (page === "msgs" || page === "posts") {
+        const groups = {}; d.forEach(x => (groups[x.pair] = groups[x.pair] || []).push(x));
+        box.innerHTML = `<input id="fq" placeholder="🔎 ابحث بالاسم أو النص">` + (Object.entries(groups).map(([g, m]) => `<details class="lg fx"><summary>${av(g)}<div class="grow"><b>${esc(g)}</b><small>${esc(m[0].name)}: ${esc(m[0].text || "صورة")}</small></div><em>${m.length}</em></summary><div class="chat">${[...m].reverse().map(x => `<div class="bub"><b>${esc(x.name)}</b><p>${esc(x.text)} ${x.img ? "🖼️" : ""}</p><small>${time(x.at)}</small>${btn("🗑", "del", x._id, "", "red")}</div>`).join("")}</div></details>`).join("") || empty);
+      }
+      if (page === "calls") box.innerHTML = `<div class="stats">${stat(d.live.length, "جارية")}${stat(d.log.filter(c => c.answered).length, "تم الرد")}${stat(d.log.filter(c => !c.answered).length, "فائتة")}</div>${d.live.map(c => `<div class="lg live"><div class="cr">${av(c.from)}<div class="grow"><b>${esc(c.from)} ↔ ${esc(c.to)}</b><small>${c.on ? "متصلة الآن" : "ترن"}</small></div></div></div>`).join("")}<input id="fq" placeholder="🔎 ابحث في السجل">${d.log.map(c => `<div class="lg fx"><div class="cr">${av(c.from)}<div class="grow"><b>${esc(c.from)} ↔ ${esc(c.to)}</b><small>${time(c.at)}</small></div><em class="${c.answered ? "ok" : "no"}">${c.answered ? "تم الرد" : "فائتة"}</em></div>${c.hasRec ? `<button data-rec="${c._id}">▶ استمع للتسجيل</button>` : ""}</div>`).join("") || empty}`;
+      if ($("#fq")) $("#fq").oninput = e => box.querySelectorAll(".fx").forEach(el => el.style.display = el.textContent.includes(e.target.value) ? "" : "none");
+      if (page === "music") {
+        box.innerHTML = `<div class="lg"><b>ارفع أغنية MP3 (أقصى حجم 12 ميجا)</b><input type="file" id="mf" accept=".mp3,audio/mpeg"></div>` + list.map(x => `<div class="lg cr">🎵<b class="grow">${esc(x.name)}</b><button class="red" data-sd="${x._id}">حذف</button></div>`).join("");
+        $("#mf").onchange = async e => {
+          const f = e.target.files[0]; if (!f) return; if (f.size > 12 * 1048576) return toast("الملف أكبر من 12 ميجا");
+          toast("جاري الرفع...");
+          const res = await fetch("/api/song?name=" + encodeURIComponent(f.name.replace(/\.mp3$/i, "")), { method: "POST", headers: { "x-key": key, "Content-Type": "application/octet-stream" }, body: f });
+          toast(res.ok ? "انرفعت ✅" : "فشل الرفع"); if (res.ok) show(page);
+        };
+        box.querySelectorAll("[data-sd]").forEach(x => x.onclick = async () => { if (!await ask("متأكد من الحذف؟")) return; await api("songdel", { id: x.dataset.sd }); show(page); });
+      }
       if (page === "notice") box.innerHTML = `<div class="mcard"><p>الإشعار يطلع إجباري بالجوال، ولازم العضو يضغط «اطلعت».</p><div class="acts2">${ask_("📣 إشعار للجميع", "notice", "")}</div></div>`;
       if (page === "alarm") box.innerHTML = `<div class="mcard">${ask_("🚨 إطلاق الإنذار الأحمر", "alarm", "", "wide red")}</div>`;
       if (page === "money") box.innerHTML = `<div class="stats">${stat(users.reduce((t, u) => t + u.bal, 0) + "$", "مجموع أرصدة الجوال")}</div><div class="mcard">${ask_("💰 منحة للجميع", "gift", "", "wide")}</div>` + [...users].sort((a, b) => b.bal - a.bal).slice(0, 20).map(u => `<div class="mcard row"><b class="grow">${esc(u.name)}</b><span>${u.bal}$</span>${ask_("تعديل", "bal", u._id)}</div>`).join("");
@@ -881,8 +961,12 @@ video.raw{position:absolute!important;width:2px!important;height:2px!important;o
 #upd{display:none;position:fixed;inset:0;z-index:90;background:linear-gradient(160deg,#0a1628,#05080f);flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}#upd.on{display:flex}.spin{width:70px;height:70px;border-radius:50%;border:5px solid #1d4ed833;border-top-color:#60a5fa;animation:spin 1s linear infinite}@keyframes spin{to{rotate:360deg}}.pbar{width:220px;height:6px;background:#ffffff1f;border-radius:9px;overflow:hidden}.pbar i{display:block;width:40%;height:100%;background:#3b82f6;animation:slide 1.2s ease-in-out infinite alternate}@keyframes slide{to{translate:150% 0}}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
-app.get("/", (q, r) => r.set("Cache-Control", "no-store").send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}</style></head><body><div id="phone">
-<header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
+app.get("/", (q, r) => r.set("Cache-Control", "no-store").send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}
+.lg{background:linear-gradient(145deg,#13233f,#0c172b);border:1px solid #e8b84a33;border-radius:18px;padding:12px;margin-bottom:10px;box-shadow:0 8px 20px #0006}.cr,.lg summary{display:flex;align-items:center;gap:10px;list-style:none}.lg summary::-webkit-details-marker{display:none}.lg .grow{flex:1;min-width:0}.lg small{display:block;color:#94a3b8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.lg .av{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#f5d37a,#a9781c);color:#111;font-style:normal;font-weight:800}.lg em{font-style:normal;border-radius:20px;padding:3px 10px;background:#1d4ed8;font-size:12px}.lg em.ok{background:#15803d}.lg em.no{background:#b91c1c}.lg.live{border-color:#22c55e;box-shadow:0 0 18px #22c55e66}.lg audio{width:100%;margin-top:8px}.chat{margin-top:10px;max-height:320px;overflow-y:auto}.bub{background:#1e3358;border-radius:16px;padding:8px 12px;margin-bottom:8px}.bub b{color:#e8b84a}
+.hero{text-align:center;font-size:64px;border-radius:26px;padding:24px;background:linear-gradient(135deg,#fc3c5c,#6d28d9)}.hero b{display:block;font-size:18px}.hero button{font-size:22px;margin:8px;border-radius:50%;width:56px;height:56px}.trk{display:flex;gap:12px;padding:14px;border-bottom:1px solid #ffffff18}.trk.on{color:#fc3c5c}.trk i{font-style:normal}
+#yp iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:14px}.ybar{display:flex;gap:6px;margin:8px 0}.ybar input{flex:1}.yv{margin-bottom:16px}.yv img{width:100%;border-radius:14px}.yv b,.yv small{display:block}.yv small{color:#999}
+</style></head><body><div id="phone">
+<header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
 <div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="upd"><div class="spin"></div><h2>تحديث جاري للجوال</h2><p>ثواني ويرجع لك كل شي</p><div class="pbar"><i></i></div></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
 <script>window.FACE_TEXT=${JSON.stringify(FACE_TEXT).replace(/</g, "\\u003c")};window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
