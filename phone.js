@@ -29,12 +29,12 @@ function startKids() {
   child("bank.js", { PORT: String(BANK_PORT), FLASH_URL: FLASH_IN, SELF_URL: BANK_IN, KEEP_FLASH_ALIVE: "false", MONGO_URI: e.BANK_MONGO_URI || e.MONGO_URI });
 }
 const inner = t => t.split(FLASH_IN).join("").split(BANK_IN).join("");
-const HOME_BTN = '<style>.mobile-menu{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important;overflow-y:auto!important}body{padding-bottom:calc(80px + env(safe-area-inset-bottom))!important}</style><a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
+const HOME_BTN = '<script>if(/(^|; )back=1/.test(document.cookie)){var t=setInterval(function(){fetch("/ph-me").then(function(r){return r.json()}).then(function(j){if(j.in){clearInterval(t);location.replace("/go/phone")}}).catch(function(){})},2000)}</script><style>.mobile-menu{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important;overflow-y:auto!important}body{padding-bottom:calc(80px + env(safe-area-inset-bottom))!important}</style><a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
 const app = express(); const BANK_OPEN = `<!DOCTYPE html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#05080f;color:#e8b84a;font-family:system-ui;text-align:center;padding-top:40vh"><h2 id="m">🏛️ جاري فتح بنك فلاش...</h2><script>fetch("/api/bank/sso").then(function(r){return r.json().then(function(j){if(j.url)return location.replace(j.url);document.getElementById("m").innerHTML=(r.status===401?"سجّل دخولك في فلاش مرة وحدة":"تعذر فتح البنك")+'<br><br><a style="color:#fff" href="/go/flash">فتح فلاش</a><br><br><a style="color:#fff" href="/go/phone">الرجوع للجوال</a>'})}).catch(function(){document.getElementById("m").textContent="تعذر الاتصال، حدّث الصفحة"})</script>`;
 app.use((req, res, next) => {
   if (req.url.split("?")[0] === "/go/bank") { res.setHeader("Set-Cookie", "fl=1; Path=/; SameSite=Lax"); return res.send(BANK_OPEN); }
-  const u = req.url, go = /^\/go\/(flash|phone)(\/.*)?$/.exec(u.split("?")[0]);
-  if (go) { res.setHeader("Set-Cookie", "fl=" + (go[1] === "flash" ? 1 : 0) + "; Path=/; SameSite=Lax"); return res.redirect("/" + String(go[2] || "").replace(/^[\/\\]+/, "")); }
+  const u = req.url, go = /^\/go\/(flashlogin|flash|phone)(\/.*)?$/.exec(u.split("?")[0]);
+  if (go) { res.setHeader("Set-Cookie", ["fl=" + (go[1] === "phone" ? 0 : 1) + "; Path=/; SameSite=Lax", "back=" + (go[1] === "flashlogin" ? 1 : 0) + "; Path=/; SameSite=Lax"]); return res.redirect("/" + String(go[2] || "").replace(/^[\/\\]+/, "")); }
   const toFlash = /^\/(auth|verify)\//.test(u) || /(^|;\s*)fl=1/.test(req.headers.cookie || "");
   if (!toFlash || u.startsWith("/ph/")) return next();
   const p = http.request({ host: "127.0.0.1", port: FLASH_PORT, path: u, method: req.method, headers: { ...req.headers, "accept-encoding": "identity" } }, r => {
@@ -61,42 +61,56 @@ const rnd = d => crypto.randomInt(10 ** (d - 1), 10 ** d);
 app.use("/api", wrap2(async (q, r, next) => {
   if (q.method !== "POST" || q.path === "/admin") return next();
   const c = await col("cfg").findOne({ _id: "apps" }) || {};
-  if (q.path === "/register") return c.noreg ? r.status(403).json({ error: "التسجيل مقفل حالياً" }) : next();
   if (!c.maint) return next();
   const u = await col("users").findOne({ key: String(q.get("x-key") || "") });
   u && await isBoss(q) ? next() : r.status(503).json({ error: "🛠️ " + c.maint });
 }));
-app.post("/api/register", wrap(async (q, r) => {
-  const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسمك" });
-  const u = { _id: String(rnd(6)), key: crypto.randomBytes(24).toString("hex"), name, civil: "10" + rnd(8), dark: String(rnd(6)), bal: 5000, tx: [{ t: "منحة المواطن", v: 5000 }] };
-  await col("users").insertOne(u); r.json(u);
+app.post("/api/flashlogin", wrap(async (q, r) => {
+  if (q.get("x-ph") !== "1") return r.status(403).json({ error: "ممنوع" });
+  const f = await flashMe(q);
+  if (!f) return r.status(503).json({ error: "فلاش يشتغل الحين، جرب بعد شوي" });
+  if (!f.in) return r.status(401).json({ error: "سجّل دخولك في فلاش" });
+  let u = await col("users").findOne({ fuid: f.uid });
+  if (u) { await col("users").updateOne({ _id: u._id }, { $set: { name: txt(f.name, 24), rank: f.rank } }); u.name = txt(f.name, 24); }
+  else {
+    if (((await col("cfg").findOne({ _id: "apps" })) || {}).noreg) return r.status(403).json({ error: "التسجيل مقفل حالياً" });
+    u = { _id: String(rnd(6)), fuid: f.uid, key: crypto.randomBytes(24).toString("hex"), name: txt(f.name, 24), rank: f.rank, civil: "10" + rnd(8), dark: String(rnd(6)), bal: 5000, tx: [{ t: "منحة المواطن", v: 5000 }] };
+    await col("users").insertOne(u);
+  }
+  if (u.banned) return r.status(403).json({ error: "حسابك موقوف من الإدارة" });
+  r.json({ key: u.key });
 }));
 async function auth(q, r, next) {
   try { q.me = await col("users").findOne({ key: String(q.get("x-key") || "") }); } catch (e) {}
   if (q.me && q.me.banned) return r.status(403).json({ error: "حسابك موقوف من الإدارة" });
-  q.me ? next() : r.status(401).json({ error: "سجّل من جديد" });
+  q.me && q.me.fuid ? next() : r.status(401).json({ error: "سجّل من جديد" });
 }
-// المسؤول = كبار المسؤولين في فلاش (من نفس تسجيل دخول فلاش بهذا الجهاز)
-const bossCache = new Map();
-function isBoss(q) {
-  const cookie = q.headers.cookie || "", hit = bossCache.get(cookie);
-  if (!cookie) return Promise.resolve(false);
+// حساب الجوال = حساب فلاش (من نفس جلسة فلاش بهذا الجهاز)
+const flashCache = new Map();
+function flashMe(q) { // يرجع undefined إذا فلاش ما رد
+  const cookie = q.headers.cookie || "", hit = flashCache.get(cookie);
+  if (!cookie) return Promise.resolve({ in: false });
   if (hit && Date.now() - hit.at < 15000) return Promise.resolve(hit.v);
   return new Promise(done => {
-    const req = http.get(FLASH_IN + "/ph-boss", { headers: { cookie, host: q.headers.host, "x-forwarded-proto": "https" }, timeout: 4000 }, res => {
+    const req = http.get(FLASH_IN + "/ph-me", { headers: { cookie, host: q.headers.host, "x-forwarded-proto": "https" }, timeout: 4000 }, res => {
       let b = ""; res.on("data", d => b += d);
-      res.on("end", () => { let v = false; try { v = JSON.parse(b).boss === true; } catch (e) {} if (bossCache.size > 500) bossCache.clear(); bossCache.set(cookie, { v, at: Date.now() }); done(v); });
+      res.on("end", () => { let v; try { const j = JSON.parse(b); if (typeof j.in === "boolean") v = j; } catch (e) {} if (v) { if (flashCache.size > 500) flashCache.clear(); flashCache.set(cookie, { v, at: Date.now() }); } done(v); });
     });
-    req.on("timeout", () => req.destroy()); req.on("error", () => done(false));
+    req.on("timeout", () => req.destroy()); req.on("error", () => done(undefined));
   });
 }
+const isBoss = async q => !!(await flashMe(q) || {}).boss;
 app.get("/api/live", auth, (q, r) => {
   r.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
   r.write("\n"); live.set(r, q.me._id);
   const t = setInterval(() => r.write("\n"), 20000);
   r.on("close", () => { clearInterval(t); live.delete(r); });
 });
-app.get("/api/me", auth, wrap(async (q, r) => { const admin = await isBoss(q); r.json({ ...q.me, admin, hidePanel: !admin }); }));
+app.get("/api/me", auth, wrap(async (q, r) => {
+  const f = await flashMe(q);
+  if (f && (!f.in || f.uid !== q.me.fuid)) return r.status(401).json({ error: "سجّل دخولك في فلاش" });
+  const admin = !!(f && f.boss); r.json({ ...q.me, admin, hidePanel: !admin });
+}));
 app.post("/api/name", auth, wrap(async (q, r) => {
   const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسم" });
   await col("users").updateOne({ _id: q.me._id }, { $set: { name } }); r.json({ ok: 1 });
@@ -237,7 +251,10 @@ app.post("/api/push", auth, wrap(async (q, r) => {
 }));
 app.get("/ph/sw.js", (q, r) => r.type("js").send(`self.addEventListener("push", e => { const d = e.data.json(); e.waitUntil(self.registration.showNotification(d.title, { body: d.body })); });
 self.addEventListener("notificationclick", e => { e.notification.close(); e.waitUntil(clients.openWindow("/go/phone")); });`));
-app.get("/ph/app.json", (q, r) => r.json({ name: "جوال فلاش", short_name: "فلاش", start_url: "/go/phone", display: "standalone", background_color: "#05080f" }));
+const ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 150 150"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient></defs><rect width="150" height="150" fill="#0a1020"/><rect x="42" y="18" width="66" height="114" rx="14" fill="none" stroke="#e5e7eb" stroke-width="6"/><path fill="url(#g)" transform="translate(45,45) scale(.6)" d="M58 8L26 55H46L40 92L74 42H54L64 8Z"/><rect x="62" y="25" width="26" height="6" rx="3" fill="#e5e7eb"/></svg>`;
+let iconPng = null;
+app.get("/ph/icon.png", wrap(async (q, r) => { iconPng = iconPng || await require("sharp")(Buffer.from(ICON)).png().toBuffer(); r.type("png").send(iconPng); }));
+app.get("/ph/app.json", (q, r) => r.json({ id: "/go/phone", name: "جوال فلاش", short_name: "جوال فلاش", start_url: "/go/phone", scope: "/", display: "standalone", background_color: "#05080f", theme_color: "#05080f", icons: [{ src: "/ph/icon.png", sizes: "512x512", type: "image/png" }] }));
 // ===================== الواجهة =====================
 function client() {
   const $ = s => document.querySelector(s);
@@ -324,9 +341,9 @@ function client() {
     $("#all").onclick = () => feed("طلبات الحي", "jahez");
   }
   function idCard() {
-    open("الهوية", `<div class="idc"><small>⚡ فلاش — الهوية الرقمية</small><h1>${esc(me.name)}</h1><p>المدني: ${me.civil}</p></div><button id="sv" class="wide">حفظ البطاقة بالاستديو</button><button id="out" class="wide">تبديل الشخصية</button>`);
+    open("الهوية", `<div class="idc"><small>⚡ فلاش — الهوية الرقمية</small><h1>${esc(me.name)}</h1><p>المدني: ${me.civil}</p></div><button id="sv" class="wide">حفظ البطاقة بالاستديو</button><button id="out" class="wide">تبديل الحساب من فلاش</button>`);
     $("#sv").onclick = async () => { const c = document.createElement("canvas"); c.width = 860; c.height = 540; const x = c.getContext("2d"); x.fillStyle = "#0a1628"; x.fillRect(0, 0, 860, 540); x.strokeStyle = "#e8b84a"; x.lineWidth = 8; x.strokeRect(20, 20, 820, 500); x.fillStyle = "#e8b84a"; x.direction = "rtl"; x.textAlign = "right"; x.font = "bold 44px sans-serif"; x.fillText("⚡ فلاش — الهوية الرقمية", 800, 110); x.fillStyle = "#fff"; x.font = "bold 70px sans-serif"; x.fillText(me.name, 800, 280); x.font = "40px sans-serif"; x.fillText("المدني: " + me.civil, 800, 390); await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت ✅"); };
-    $("#out").onclick = async () => { if (await ask("بتفقد دخولك لهذي الشخصية، متأكد؟")) { localStorage.removeItem("k"); location.reload(); } };
+    $("#out").onclick = () => location.href = "/go/flash";
   }
   function dial() {
     open("الهاتف", `<h1 id="n"></h1><div class="grid3 keys">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><button id="call" class="wide">📞 اتصال</button>`);
@@ -347,12 +364,11 @@ function client() {
   const WALLS = { "أزرق": "radial-gradient(120% 60% at 0% 75%,#5ec8d8,transparent 60%),radial-gradient(120% 70% at 100% 100%,#2b6fd6,transparent 60%),radial-gradient(90% 50% at 90% 20%,#7a4fd0,transparent 60%),#081a3a", "ذهبي": "linear-gradient(160deg,#4a3808,#0a0804)", "بنفسجي": "linear-gradient(160deg,#3b1670,#08050f)", "أحمر": "linear-gradient(160deg,#5c0f16,#0b0405)", "أسود": "#000" };
   const apply = () => { $("#phone").style.background = WALLS[pref("wall", "أزرق")]; document.documentElement.style.setProperty("--a", pref("accent", "#e8b84a")); $("#widgets").style.display = pref("wg", "1") === "1" ? "" : "none"; };
   function settings() {
-    open("الإعدادات", `<div class="card">اسم الشخصية<input id="nm" value="${esc(me.name)}" maxlength="24"><button id="sn" class="wide">حفظ الاسم</button></div><div class="card">الخلفية<div class="grid3">${Object.keys(WALLS).map(w => `<button data-w="${w}">${w}</button>`).join("")}</div></div><div class="card row">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}" style="width:70px;height:44px"></div><button class="wide" id="wg">إظهار/إخفاء الودجت</button><button class="wide" id="snd">صوت الإنذار: ${pref("snd", "1") === "1" ? "شغال" : "مقفل"}</button><button class="wide" id="clr">مسح الاستديو</button><button class="wide" id="lk">قفل الجوال</button><div class="card dim">جوال فلاش • الإصدار 2</div>`);
+    open("الإعدادات", `<div class="card">الخلفية<div class="grid3">${Object.keys(WALLS).map(w => `<button data-w="${w}">${w}</button>`).join("")}</div></div><div class="card row">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}" style="width:70px;height:44px"></div><button class="wide" id="wg">إظهار/إخفاء الودجت</button><button class="wide" id="snd">صوت الإنذار: ${pref("snd", "1") === "1" ? "شغال" : "مقفل"}</button><button class="wide" id="clr">مسح الاستديو</button><button class="wide" id="lk">قفل الجوال</button><div class="card dim">جوال فلاش • الإصدار 2</div>`);
     const set = (k, v) => { localStorage.setItem("p_" + k, v); apply(); };
     $("#body").insertAdjacentHTML("afterbegin", `<button class="wide" id="np">🔔 تفعيل إشعارات جوالك</button>`);
     $("#np").onclick = enablePush;
     setTimeout(() => $("#body").insertAdjacentHTML("afterbegin", `<div class="card friend"><i class="av big">${esc(me.name[0])}</i><div><b>${esc(me.name)}</b><p class="dim">مدني ${me.civil}</p></div></div>`));
-    $("#sn").onclick = async () => { await api("name", { name: $("#nm").value }); me = await api("me"); toast("تم ✅"); };
     document.querySelectorAll("[data-w]").forEach(b => b.onclick = () => set("wall", b.dataset.w));
     $("#ac").oninput = e => set("accent", e.target.value);
     $("#wg").onclick = () => set("wg", pref("wg", "1") === "1" ? "0" : "1");
@@ -564,7 +580,7 @@ function client() {
       const adm = $("#adm"); adm.innerHTML = `<header><b>⚡ فلاش — لوحة كبار المسؤولين</b><button id="ax">✕ خروج</button></header><nav>${TABS.map((t, i) => `<button class="${i === n ? "on" : ""}" data-n="${i}">${t}</button>`).join("")}</nav><main id="ad"></main>`; adm.className = "on"; $("#ax").onclick = () => adm.className = "";
       const box = $("#ad");
       if (n === 0) box.innerHTML = [...BASE, ...DOCK, ...EXTRA].filter(a => a[0] !== "المسؤولين").map(a => `<div class="row item"><span class="app">${icon(a)}</span><b>${a[0]}</b><span><button data-a="sold" data-id="${a[0]}" data-v="${d.sold.includes(a[0]) ? "" : 1}" class="${d.sold.includes(a[0]) ? "red" : ""}">سولد</button> <button data-a="locked" data-id="${a[0]}" data-v="${d.locked.includes(a[0]) ? "" : 1}" class="${d.locked.includes(a[0]) ? "red" : ""}">قفل</button></span></div>`).join("");
-      if (n === 1) box.innerHTML = d.map(u => `<div class="card"><b>${esc(u.name)}</b><p class="dim">مدني ${u.civil} — رصيد ${u.bal}$</p><p class="dim">رمز من الإدارة: ${u.pinCmd ? u.pinCmd.v || "محذوف" : "—"}</p><button data-do="setpin" data-id="${u._id}">تعيين الرمز</button> <button data-do="civil" data-id="${u._id}">المدني</button> <button data-a="kick" data-id="${u._id}" data-v="">تسجيل خروج</button> <button data-bal="${u._id}">تعديل الرصيد</button> <button data-a="ban" data-id="${u._id}" data-v="${u.banned ? "" : 1}" class="${u.banned ? "red" : ""}">${u.banned ? "فك الإيقاف" : "إيقاف"}</button> <button data-do="rename" data-id="${u._id}">الاسم</button> <button data-do="notice" data-id="${u._id}">إشعار</button> <button data-a="deluser" data-id="${u._id}" data-v="" class="red">حذف</button></div>`).join("");
+      if (n === 1) box.innerHTML = d.map(u => `<div class="card"><b>${esc(u.name)}</b><p class="dim">مدني ${u.civil} — رصيد ${u.bal}$</p><p class="dim">رمز من الإدارة: ${u.pinCmd ? u.pinCmd.v || "محذوف" : "—"}</p><button data-do="setpin" data-id="${u._id}">تعيين الرمز</button> <button data-do="civil" data-id="${u._id}">المدني</button> <button data-a="kick" data-id="${u._id}" data-v="">تسجيل خروج</button> <button data-bal="${u._id}">تعديل الرصيد</button> <button data-a="ban" data-id="${u._id}" data-v="${u.banned ? "" : 1}" class="${u.banned ? "red" : ""}">${u.banned ? "فك الإيقاف" : "إيقاف"}</button> <button data-do="notice" data-id="${u._id}">إشعار</button> <button data-a="deluser" data-id="${u._id}" data-v="" class="red">حذف</button></div>`).join("");
       if (n === 2 || n === 4) box.innerHTML = d.map(x => `<div class="card"><small class="dim">${esc(x.pair)} • ${time(x.at)}</small><p><b>${esc(x.name)}:</b> ${esc(x.text)} ${x.img ? "🖼️" : ""}</p><button data-a="del" data-id="${x._id}" data-v="">حذف</button></div>`).join("") || "<p class='dim'>ما فيه</p>";
       if (n === 3) box.innerHTML = `<h3>الجارية</h3>${d.live.map(c => `<div class="card">${esc(c.from)} ↔ ${esc(c.to)} — ${c.on ? "متصلة" : "ترن"}</div>`).join("") || "<p class='dim'>ما فيه</p>"}<h3>السجل والتسجيلات</h3>${d.log.map(c => `<div class="card">${esc(c.from)} ↔ ${esc(c.to)}<p class="dim">${time(c.at)} — ${c.answered ? "تم الرد" : "بدون رد"}</p>${c.hasRec ? `<button data-rec="${c._id}">▶ التسجيل</button>` : ""}</div>`).join("")}`;
       if (n === 5) { box.innerHTML = '<button class="wide red" id="al">🚨 إطلاق إنذار</button>'; $("#al").onclick = async () => { const t = await form("نص الإنذار", [["النص"]]); if (t) { await A("alarm", "", t[0]); toast("انطلق"); } }; }
@@ -631,6 +647,14 @@ function client() {
     return img;
   }
   async function faceUnlock() { if (await scan()) enter(); else toast("استخدم الرمز"); }
+  async function flashIn() {
+    try {
+      const r = await fetch("/api/flashlogin", { method: "POST", headers: { "x-ph": "1" } });
+      if (r.status === 401) { location.href = "/go/flashlogin"; return false; }
+      const j = await r.json(); if (!r.ok) { toast(j.error); return false; }
+      key = j.key; localStorage.setItem("k", key); me = await api("me"); return true;
+    } catch (e) { toast("تعذر الاتصال"); return false; }
+  }
   function lock() {
     close(); hang(!!pc);
     if (key) api("me").then(m => { if (applyPin(m) && $("#lock").className !== "off") lock(); }).catch(() => {});
@@ -638,14 +662,12 @@ function client() {
     l.className = ""; l.innerHTML = `<h1>${new Date().toTimeString().slice(0, 5)}</h1><p id="dots2">${pin ? "أدخل الرمز" : "اضغط للفتح"}</p>${pin ? `<div class="grid3 keys" dir="ltr">${"123456789".split("").map(k => `<button>${k}</button>`).join("")}<span></span><button>0</button></div>` : '<button id="in">فتح الجوال</button>'}${pref("face", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
     if (!pin) $("#in").onclick = async () => {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-      try { if (key && !me) me = await api("me"); } catch (e) {}
-      if (!me) { const n = await form("أهلاً بك في جوال فلاش", [["اسم شخصيتك (رسائلك ومكالماتك تظهر للإدارة)"]], "ابدأ"); if (!n) return; me = await api("register", { name: n[0] }); key = me.key; localStorage.setItem("k", key); me = await api("me"); }
-      enter();
+      if (await flashIn()) enter();
     };
     else {
-      const boot = async () => { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (!me) me = await api("me"); };
-      l.querySelectorAll(".keys button").forEach(b => b.onclick = async () => { typed += b.textContent; $("#dots2").textContent = "●".repeat(typed.length); if (typed.length < 4) return; if (typed === pin) { await boot(); enter(); } else { typed = ""; toast("الرمز غلط"); } });
-      if ($("#fid")) $("#fid").onclick = async () => { await boot(); faceUnlock(); };
+      const boot = async () => { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); return flashIn(); };
+      l.querySelectorAll(".keys button").forEach(b => b.onclick = async () => { typed += b.textContent; $("#dots2").textContent = "●".repeat(typed.length); if (typed.length < 4) return; if (typed === pin) { if (await boot()) enter(); else typed = ""; } else { typed = ""; toast("الرمز غلط"); } });
+      if ($("#fid")) $("#fid").onclick = async () => { if (await boot()) faceUnlock(); };
     }
   }
   const hud = t => { const h = $("#hud"); h.innerHTML = t; h.className = "on"; clearTimeout(h.t); h.t = setTimeout(() => h.className = "", 1400); };
@@ -741,7 +763,7 @@ body.pad .side{right:auto;left:calc(50% - min(50% - 20px,410px) - 8px);width:8px
 #gate{display:none;position:fixed;inset:0;z-index:65;background:#05080f;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:30px}#gate.on{display:flex}#gate h1{font-size:64px}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
-app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}</style></head><body><div id="phone">
+app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}</style></head><body><div id="phone">
 <header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
 <div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
