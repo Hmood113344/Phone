@@ -172,7 +172,7 @@ app.get("/song/:id", wrap(async (q, r) => {
   if (start > end) return r.status(416).end();
   r.status(206).set("Content-Range", `bytes ${start}-${end}/${b.length}`).send(b.subarray(start, end + 1));
 }));
-const PLANS = [1, 2, 3, 6, 12].map(m => ({ m, price: m * 15 }));
+const PLANS = [{ m: 1, days: 14, price: 500 }, { m: 2, days: 30, price: 1000 }];
 const addMonths = (t, m) => { const d = new Date(t), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + m); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return d.getTime(); };
 const buying = new Set();
 app.get("/api/sim", auth, (q, r) => r.json({ until: q.me.sim || 0, plans: PLANS }));
@@ -181,10 +181,10 @@ app.post("/api/sim", auth, wrap(async (q, r) => {
   if (buying.has(q.me._id)) return r.status(429).json({ error: "عملية الشراء شغالة" });
   buying.add(q.me._id);
   try {
-    const res = await fetch(BANK_IN + "/api/internal/sim-charge", { method: "POST", headers: { "Content-Type": "application/json", "x-internal-key": String(process.env.INTERNAL_API_KEY || "").trim() }, body: JSON.stringify({ discord: q.me.fuid, amount: plan.price, note: "شريحة MOI - " + plan.m + " شهر" }), signal: AbortSignal.timeout(15000) }).catch(() => null);
+    const res = await fetch(BANK_IN + "/api/internal/sim-charge", { method: "POST", headers: { "Content-Type": "application/json", "x-internal-key": String(process.env.INTERNAL_API_KEY || "").trim() }, body: JSON.stringify({ discord: q.me.fuid, amount: plan.price, note: "بطاقة شحن MOI " + plan.price }), signal: AbortSignal.timeout(15000) }).catch(() => null);
     const j = res && await res.json().catch(() => null);
     if (!j || !j.success) return r.status(400).json({ error: (j && j.msg) || "بنك فلاش ما رد، تأكد من رصيدك قبل تعيد المحاولة" });
-    const me = await col("users").findOne({ _id: q.me._id }), until = addMonths(Math.max(Date.now(), me.sim || 0), plan.m);
+    const me = await col("users").findOne({ _id: q.me._id }), until = Math.max(Date.now(), me.sim || 0) + plan.days * 86400000;
     await col("users").updateOne({ _id: q.me._id }, { $set: { sim: until } }); r.json({ until });
   } finally { buying.delete(q.me._id); }
 }));
@@ -830,13 +830,13 @@ function client() {
     open("شريحة MOI", `<div id="sim-b"><p class="dim">جاري التحميل...</p></div>`);
     const d = await api("sim"), active = d.until > Date.now(); me.sim = d.until; paintSim();
     const days = active ? Math.ceil((d.until - Date.now()) / 86400000) : 0, date = t => new Date(t).toLocaleDateString("ar-SA-u-ca-gregory", { year: "numeric", month: "long", day: "numeric" });
-    const name = { 1: "شهر", 2: "شهرين", 3: "3 شهور", 6: "6 شهور", 12: "سنة كاملة" };
-    $("#sim-b").innerHTML = `<div class="simcard ${active ? "ok" : ""}"><small>وزارة الداخلية</small><h1>MOI</h1><div class="chipg"></div><b>${esc(me.name)}</b><small>${esc(me.civil)}</small></div><div class="simst">${active ? `<b>${days}</b> يوم باقي<br><small>تنتهي ${date(d.until)}</small>` : "<b>ما عندك باقة</b><br><small>اشترك عشان تقدر تتصل</small>"}</div><h3>باقات الاتصال</h3>${d.plans.map(p => `<button class="plan p${p.m}" data-p="${p.m}"><span><b>${name[p.m]}</b><small>اتصال غير محدود</small></span><em>${p.price} ريال</em></button>`).join("")}<p class="dim">الدفع من رصيدك في بنك فلاش. إذا جددت قبل الانتهاء تنضاف المدة على الباقي.</p>`;
+    const name = { 1: "رصيد 500", 2: "رصيد 1000" }, len = { 1: "صلاحية أسبوعين", 2: "صلاحية شهر" };
+    $("#sim-b").innerHTML = `<div class="simcard ${active ? "ok" : ""}"><small>وزارة الداخلية</small><h1>MOI</h1><div class="chipg"></div><b>${esc(me.name)}</b><small>${esc(me.civil)}</small></div><div class="simst">${active ? `<b>${days}</b> يوم باقي<br><small>تنتهي ${date(d.until)}</small>` : "<b>ما عندك باقة</b><br><small>اشحن رصيد عشان تقدر تتصل</small>"}</div><h3>بطاقات الشحن</h3>${d.plans.map(p => `<button class="plan p${p.m}" data-p="${p.m}"><span><b>${name[p.m]}</b><small>${len[p.m]}</small></span><em>${p.price} ريال</em></button>`).join("")}<p class="dim">الدفع من رصيدك في بنك فلاش. إذا شحنت قبل الانتهاء تنضاف المدة على الباقي.</p>`;
     document.querySelectorAll("[data-p]").forEach(b => b.onclick = async () => {
       const p = d.plans.find(x => x.m === +b.dataset.p);
-      if (!await ask("تشترك " + name[p.m] + " بـ " + p.price + " ريال من بنك فلاش؟")) return;
+      if (!await ask("تشحن " + name[p.m] + " (" + len[p.m] + ") من بنك فلاش؟")) return;
       b.disabled = true;
-      try { me.sim = (await api("sim", { m: p.m })).until; paintSim(); toast("تفعلت الشريحة ✅"); beep(1200, .2); simApp(); } catch (e) { b.disabled = false; }
+      try { me.sim = (await api("sim", { m: p.m })).until; paintSim(); toast("تم شحن الرصيد ✅"); beep(1200, .2); simApp(); } catch (e) { b.disabled = false; }
     });
   }
   // ===== إدارة الدعم الفني (رد آلي + انتظار) =====
