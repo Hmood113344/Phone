@@ -7495,9 +7495,10 @@ app.get("/ph-me", async (req, res) => {
     res.set("Cache-Control", "no-store");
     try {
         if (!req.isAuthenticated || !req.isAuthenticated()) return res.json({ in: false });
-        const uid = req.user.id, p = await Personnel.findOne({ discord: uid }, { registeredName: 1, rank: 1, unit: 1 }).lean();
+        const uid = req.user.id, p = await Personnel.findOne({ discord: uid }, { registeredName: 1, rank: 1, sector: 1 }).lean();
         if (!p || !p.registeredName) return res.json({ in: false });
-        res.json({ in: true, uid: String(uid), name: p.registeredName, rank: p.rank || "", unit: p.unit || "", boss: !!(isSeniorAdmin(uid) || isOwnerUid(uid)) });
+        const sk = p.sector || (await getMemberSectorKey(uid)); // القطاع مو اليونت
+        res.json({ in: true, uid: String(uid), name: p.registeredName, rank: p.rank || "", unit: (sk && CONFIG.SECTORS[sk]) || "", boss: !!(isSeniorAdmin(uid) || isOwnerUid(uid)) });
     } catch (e) { res.status(500).json({ error: "تعذر" }); }
 });
 app.get("/api/bank/sso", ensureAuth, async (req, res) => {
