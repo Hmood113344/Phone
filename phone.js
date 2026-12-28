@@ -967,59 +967,88 @@ function client() {
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
-  Object.assign(G, { "فلاش بلاست": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
+  Object.assign(G, { "فلاش أركا": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
   const best = (k, v) => { const b = Math.max(+pref("hs_" + k, 0), v || 0); localStorage.setItem("p_hs_" + k, b); return b; };
   const GAMES = [["space", "🚀", "حرب الفضاء", "دمّر الغزاة قبل ما يوصلونك", "#4c1d95"], ["road", "🏎️", "مطاردة الرياض", "تفادى السيارات وكل شوي أسرع", "#9f1239"], ["brick", "🧱", "كاسر الطوب", "لا تطيح الكورة", "#075985"], ["merge", "🔢", "2048", "اسحب وادمج لين توصلها", "#92400e"], ["snk", "🐍", "الثعبان", "الكلاسيكية", "#166534"]];
-  function blast() {
-    open("فلاش بلاست", `<div class="ghud"><b id="gs">0</b><span>🏆 ${best("blast")}</span></div><div class="gwrap"><canvas class="game" width="336" height="460"></canvas><div id="gover"></div></div><p class="dim">اسحب وصوّب ثم ارفع إصبعك</p>`);
+  function arka() {
+    open("فلاش أركا", `<div class="ghud"><b id="gs">0</b><span id="gl"></span></div><div class="gwrap"><canvas class="game" width="336" height="470"></canvas><div id="gover"></div></div><p class="dim">اسحب للتحريك • المس لإطلاق الكورة والليزر</p>`);
     const c = $("#body canvas.game"), x = c.getContext("2d");
-    let level = 0, count = 1, bx = 168, nextX = null, balls = [], bricks = [], aim = null, queue = 0, clock = 0, last = 0, over = false, dir;
-    const row = () => {
-      level++; bricks.forEach(b => b.y += 40);
-      const bonus = Math.random() * 7 | 0;
-      for (let i = 0; i < 7; i++) if (i === bonus) bricks.push({ x: i * 48 + 2, y: 42, plus: 1, n: 1 }); else if (Math.random() < .55) bricks.push({ x: i * 48 + 2, y: 42, n: Math.random() < .15 ? level * 2 : level });
-      over = bricks.some(b => !b.plus && b.y >= 400); bricks = bricks.filter(b => b.y < 400);
+    const POW = { "×3": "#f472b6", "+2": "#4ade80", "طويل": "#38bdf8", "قصير": "#ef4444", "نار": "#fb923c", "ليزر": "#f43f5e", "لصق": "#a78bfa", "بطيء": "#94a3b8", "♥": "#fb7185", "درع": "#facc15" };
+    let px = 168, lives = 3, score = 0, level = 0, balls = [], bricks = [], drops = [], shots = [], fx = {}, tick = 0, last = 0;
+    const width = () => fx["طويل"] ? 112 : fx["قصير"] ? 44 : 76;
+    const serve = () => { balls = [{ x: px, y: 434, vx: 2.4, vy: -4.2, stuck: 1, off: 0 }]; fx = {}; drops = []; shots = []; };
+    const build = () => {
+      level++; bricks = [];
+      for (let r = 0; r < 7; r++) for (let i = 0; i < 8; i++) {
+        const shape = level % 3, skip = shape === 2 ? (r + i) % 2 : shape === 0 ? Math.abs(i - 3.5) > r : 0;
+        if (!skip) bricks.push({ x: i * 42 + 1, y: 40 + r * 17, n: r === 0 && level > 1 ? 2 : 1, c: `hsl(${r * 48 + level * 30},88%,60%)` });
+      }
+      // سور ما ينكسر وفيه فتحة تدخل منها الكورة
+      const gap = 1 + (level * 3) % 6;
+      for (let i = 0; i < 8; i++) if (i !== gap) bricks.push({ x: i * 42 + 1, y: 176, n: Infinity, c: "#64748b" });
+      serve();
     };
-    row();
-    const point = e => { const r = c.getBoundingClientRect(), px = (e.clientX - r.left) * 336 / r.width, py = (e.clientY - r.top) * 460 / r.height; aim = Math.max(-2.95, Math.min(-.19, Math.atan2(Math.min(py, 430) - 448, px - bx))); };
-    c.onpointerdown = e => { if (queue || balls.length) return; c.setPointerCapture(e.pointerId); point(e); };
-    c.onpointermove = e => { if (aim !== null) point(e); };
-    c.onpointerup = () => { if (aim === null) return; dir = aim; aim = null; queue = count; nextX = null; clock = 0; };
-    c.onpointercancel = () => aim = null;
-    const move = q => {
-      q.x += q.vx; if (q.x < 6 || q.x > 330) { q.vx *= -1; q.x = Math.max(6, Math.min(330, q.x)); }
-      q.y += q.vy; if (q.y < 6) { q.vy = Math.abs(q.vy); q.y = 6; }
-      const b = bricks.find(b => b.n > 0 && q.x > b.x - 5 && q.x < b.x + 49 && q.y > b.y - 5 && q.y < b.y + 41);
-      if (!b) return;
-      if (b.plus) { b.n = 0; count++; return beep(880, .05); }
-      const ox = q.x - q.vx; if (ox <= b.x - 5 || ox >= b.x + 49) { q.vx *= -1; q.x = ox; } else { q.vy *= -1; q.y += q.vy; }
-      b.n--; if (!b.n) beep(520, .04);
+    const fire = () => { balls.forEach(b => b.stuck = 0); if (fx["ليزر"] && tick - (fx.shot || 0) > 14) { fx.shot = tick; shots.push({ x: px - width() / 2 + 6, y: 440 }, { x: px + width() / 2 - 6, y: 440 }); } };
+    const move = e => { const r = c.getBoundingClientRect(); px = Math.max(width() / 2, Math.min(336 - width() / 2, (e.clientX - r.left) * 336 / r.width)); };
+    c.onpointerdown = c.onpointermove = move; c.onpointerup = fire;
+    const extra = (from, n) => { for (let i = 0; i < n && balls.length < 40; i++) balls.push({ x: from.x, y: from.y, vx: (i % 2 ? -1 : 1) * (1.5 + Math.random() * 2), vy: -4, off: 0 }); };
+    const take = k => {
+      beep(980, .08); score += 25;
+      if (k === "×3") balls.slice().forEach(b => extra(b, 2));
+      else if (k === "+2") extra({ x: px, y: 434 }, 2);
+      else if (k === "♥") lives++;
+      else if (k === "درع") fx["درع"] = 1;
+      else { if (k === "طويل") delete fx["قصير"]; if (k === "قصير") delete fx["طويل"]; fx[k] = 600; }
+    };
+    const hit = br => {
+      if (br.n === Infinity) return;
+      br.n--; score += 10; if (br.n > 0) return;
+      beep(600, .03);
+      if (Math.random() < .22) { const keys = Object.keys(POW); drops.push({ x: br.x + 20, y: br.y, k: keys[Math.random() * keys.length | 0] }); }
+    };
+    const at = (bx, by) => bricks.find(b => b.n > 0 && bx > b.x - 5 && bx < b.x + 45 && by > b.y - 5 && by < b.y + 20);
+    const ballStep = b => {
+      if (b.stuck) { b.x = px + b.off; b.y = 434; return; }
+      const k = fx["بطيء"] ? .33 : .5;
+      b.x += b.vx * k; if (b.x < 6 || b.x > 330) { b.vx *= -1; b.x = Math.max(6, Math.min(330, b.x)); }
+      let br = at(b.x, b.y); if (br) { if (!fx["نار"] || br.n === Infinity) { b.x -= b.vx * k; b.vx *= -1; } hit(br); }
+      b.y += b.vy * k; if (b.y < 6) { b.y = 6; b.vy = Math.abs(b.vy); }
+      br = at(b.x, b.y); if (br) { if (!fx["نار"] || br.n === Infinity) { b.y -= b.vy * k; b.vy *= -1; } hit(br); }
+      const w = width() / 2;
+      if (b.vy > 0 && b.y > 440 && b.y < 452 && Math.abs(b.x - px) < w + 6) {
+        b.vy = -Math.abs(b.vy); b.vx = (b.x - px) / w * 4.5; beep(300, .03);
+        if (fx["لصق"]) { b.stuck = 1; b.off = b.x - px; }
+      }
+      if (b.y > 462 && fx["درع"]) { delete fx["درع"]; b.vy = -Math.abs(b.vy); b.y = 458; }
     };
     const step = () => {
-      if (queue && clock++ % 5 === 0) { balls.push({ x: bx, y: 448, vx: Math.cos(dir) * 7, vy: Math.sin(dir) * 7 }); queue--; }
-      balls.forEach(q => { move(q); move(q); if (q.y > 450 && q.vy > 0) { q.done = 1; if (nextX === null) nextX = q.x; } });
-      const busy = balls.length || queue; balls = balls.filter(q => !q.done); bricks = bricks.filter(b => b.n > 0);
-      if (busy && !balls.length && !queue) { bx = nextX; row(); }
+      tick++; for (const k in fx) if (k !== "درع" && k !== "shot" && --fx[k] <= 0) delete fx[k];
+      balls.forEach(b => { ballStep(b); ballStep(b); });
+      balls = balls.filter(b => b.y < 480);
+      drops.forEach(d => { d.y += 2; if (d.y > 436 && d.y < 456 && Math.abs(d.x - px) < width() / 2 + 14) { d.done = 1; take(d.k); } }); drops = drops.filter(d => !d.done && d.y < 480);
+      shots.forEach(q => { q.y -= 8; const br = at(q.x, q.y); if (br) { q.y = -9; hit(br); } }); shots = shots.filter(q => q.y > 0);
+      bricks = bricks.filter(b => b.n > 0);
+      if (!bricks.some(b => b.n !== Infinity)) { score += 200; build(); }
+      else if (!balls.length) { lives--; beep(130, .3); if (lives > 0) serve(); }
     };
     const draw = () => {
-      x.fillStyle = "#0b0820"; x.fillRect(0, 0, 336, 460);
-      x.textAlign = "center"; x.textBaseline = "middle"; x.font = "bold 16px sans-serif";
-      bricks.forEach(b => {
-        if (b.plus) { x.strokeStyle = "#4ade80"; x.lineWidth = 3; x.beginPath(); x.arc(b.x + 22, b.y + 18, 12, 0, 7); x.stroke(); x.fillStyle = "#4ade80"; return x.fillText("+1", b.x + 22, b.y + 19); }
-        const col = `hsl(${(b.n * 23 + 190) % 360},85%,58%)`; x.fillStyle = x.shadowColor = col; x.shadowBlur = 10; x.fillRect(b.x, b.y, 44, 36); x.shadowBlur = 0; x.fillStyle = "#fff"; x.fillText(b.n, b.x + 22, b.y + 19);
-      });
-      if (aim !== null) { x.fillStyle = "#fff9"; for (let i = 1; i < 16; i++) { let px = bx + Math.cos(aim) * i * 20; const py = 448 + Math.sin(aim) * i * 20; if (px < 0) px = -px; if (px > 336) px = 672 - px; x.beginPath(); x.arc(px, py, 2.5, 0, 7); x.fill(); } }
-      x.fillStyle = x.shadowColor = "#67e8f9"; x.shadowBlur = 12; balls.forEach(q => { x.beginPath(); x.arc(q.x, q.y, 5, 0, 7); x.fill(); });
-      if (!balls.length) { x.beginPath(); x.arc(bx, 448, 7, 0, 7); x.fill(); x.shadowBlur = 0; x.fillText("×" + count, Math.max(20, Math.min(316, bx)), 428); }
-      x.shadowBlur = 0; $("#gs").textContent = level;
+      x.fillStyle = "#07071a"; x.fillRect(0, 0, 336, 470);
+      bricks.forEach(b => { x.fillStyle = b.c; x.fillRect(b.x, b.y, 40, 15); x.fillStyle = b.n === 2 ? "#fff" : "#fff5"; x.fillRect(b.x + 2, b.y + 2, 36, b.n === 2 ? 4 : 2); });
+      x.textAlign = "center"; x.textBaseline = "middle"; x.font = "bold 11px sans-serif";
+      drops.forEach(d => { x.fillStyle = POW[d.k]; x.beginPath(); x.arc(d.x, d.y, 13, 0, 7); x.fill(); x.fillStyle = "#000"; x.fillText(d.k, d.x, d.y + 1); });
+      x.fillStyle = "#f43f5e"; shots.forEach(q => x.fillRect(q.x - 1.5, q.y, 3, 10));
+      x.fillStyle = x.shadowColor = fx["نار"] ? "#fb923c" : "#e0f2fe"; x.shadowBlur = 14; balls.forEach(b => { x.beginPath(); x.arc(b.x, b.y, 6, 0, 7); x.fill(); });
+      x.fillStyle = x.shadowColor = fx["ليزر"] ? "#f43f5e" : "#38bdf8"; x.fillRect(px - width() / 2, 446, width(), 11);
+      if (fx["درع"]) { x.fillStyle = x.shadowColor = "#facc15"; x.fillRect(0, 466, 336, 3); }
+      x.shadowBlur = 0; $("#gs").textContent = score; $("#gl").textContent = "المرحلة " + level + " • " + "❤️".repeat(Math.max(0, Math.min(5, lives)));
     };
     const loop = now => {
       if (!c.isConnected || $("#win").className !== "on") return;
       if ($("#lock").className === "off" && now - last >= 15) { last = now; step(); draw(); }
-      if (over) return gameOver("blast", level, blast);
+      if (lives <= 0) return gameOver("arka", score, arka);
       requestAnimationFrame(loop);
     };
-    requestAnimationFrame(loop);
+    build(); requestAnimationFrame(loop);
   }
   function gameOver(k, score, again) {
     const top = best(k, score);
@@ -1108,13 +1137,13 @@ function client() {
     el.onpointerup = e => { const dx = e.clientX - sx, dy = e.clientY - sy; if (Math.max(Math.abs(dx), Math.abs(dy)) > 25) move(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "r" : "l") : (dy > 0 ? "d" : "u")); };
     add(); add(); draw();
   }
-  EXTRA.push(["فلاش بلاست", "", "#6d28d9", blast], ["حرب الفضاء", "", "#4c1d95", () => arcade("space")], ["مطاردة الرياض", "", "#be123c", () => arcade("road")], ["كاسر الطوب", "", "#0369a1", () => arcade("brick")], ["2048", "", "#92400e", merge]);
+  EXTRA.push(["فلاش أركا", "", "#6d28d9", arka], ["حرب الفضاء", "", "#4c1d95", () => arcade("space")], ["مطاردة الرياض", "", "#be123c", () => arcade("road")], ["كاسر الطوب", "", "#0369a1", () => arcade("brick")], ["2048", "", "#92400e", merge]);
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
   const got = () => JSON.parse(pref("apps", "[]"));
   async function store(tab) {
     cfg = await api("cfg");
-    const isGame = a => ["فلاش بلاست", "الثعبان", "حرب الفضاء", "مطاردة الرياض", "كاسر الطوب", "2048"].includes(a[0]), find = n => EXTRA.find(a => a[0] === n);
-    const DESC = { "فلاش بلاست": "صوّب وفجّر الطوب", "الثعبان": "نيون ومستويات ونجمة ذهبية", "سناب": "صوّر وشارك لحظتك", "تيك توك": "مقاطع ما تخلص", "الملاحظات": "اكتب وانحفظ" };
+    const isGame = a => ["فلاش أركا", "الثعبان", "حرب الفضاء", "مطاردة الرياض", "كاسر الطوب", "2048"].includes(a[0]), find = n => EXTRA.find(a => a[0] === n);
+    const DESC = { "فلاش أركا": "قدرات ومراحل وليزر", "الثعبان": "نيون ومستويات ونجمة ذهبية", "سناب": "صوّر وشارك لحظتك", "تيك توك": "مقاطع ما تخلص", "الملاحظات": "اكتب وانحفظ" };
     const state = a => { const have = got().includes(a[0]); return { have, sold: !have && cfg.sold.includes(a[0]) }; };
     const get = a => { const t = state(a); return `<button class="get ${t.sold ? "red" : ""}" data-g="${esc(a[0])}">${a[0] in loading ? "..." : t.have ? "فتح" : t.sold ? "SOLD OUT" : "تحميل"}</button>`; };
     const line = (a, i) => `<div class="row item">${i ? `<b class="num">${i}</b>` : ""}<span class="app">${icon(a)}</span><div class="grow"><b>${a[0]}</b><small>${DESC[a[0]] || (isGame(a) ? "لعبة" : "تطبيق")}</small></div>${get(a)}</div>`;
@@ -1122,7 +1151,7 @@ function client() {
     const bind = () => document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { const a = find(b.dataset.g), t = state(a); if (t.have) return run(a); if (t.sold) return toast("SOLD OUT من المتجر"); install(a); });
     const show = t => {
       const list = EXTRA.filter(a => t === "games" ? isGame(a) : t === "apps" ? !isGame(a) : true);
-      const page = t === "today" ? `${hero("فلاش بلاست", "🧱", "لعبة اليوم", "#4c1d95")}${hero("الثعبان", "🐍", "لا تفوتك", "#065f46")}<h3>تطبيقات مميزة</h3>${["سناب", "تيك توك", "الملاحظات"].map((n, i) => line(find(n), i + 1)).join("")}`
+      const page = t === "today" ? `${hero("فلاش أركا", "🧱", "لعبة اليوم", "#4c1d95")}${hero("الثعبان", "🐍", "لا تفوتك", "#065f46")}<h3>تطبيقات مميزة</h3>${["سناب", "تيك توك", "الملاحظات"].map((n, i) => line(find(n), i + 1)).join("")}`
         : t === "search" ? `<input id="ss" placeholder="ابحث في الستور"><div id="sl">${list.map(a => line(a)).join("")}</div>` : list.map(a => line(a)).join("");
       open("ستور فلاش", `<div class="store">${page}</div><div class="snav stabs">${[["today", "⭐", "مميز"], ["games", "🎮", "ألعاب"], ["apps", "🧩", "تطبيقات"], ["search", "🔎", "بحث"]].map(n => `<button data-st="${n[0]}" class="${n[0] === t ? "on" : ""}">${n[1]}<small>${n[2]}</small></button>`).join("")}</div>`);
       $("#body").scrollTop = 0; bind();
