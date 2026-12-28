@@ -14,7 +14,8 @@ if (!CONFIG.MONGO_URI) { console.error("❌ ضيف المتغير MONGO_URI في
 const FACE_TEXT = "اكتب كلامك هنا";
 // ===== تشغيل فلاش والبنك من نفس الملف =====
 const http = require("http"), fs = require("fs"), path = require("path"), webpush = require("web-push"), { spawn } = require("child_process");
-const FLASH_PORT = 7801, BANK_PORT = 7802, FLASH_IN = "http://127.0.0.1:" + FLASH_PORT, BANK_IN = "http://127.0.0.1:" + BANK_PORT;
+// المنافذ الداخلية ما تتعارض مع منفذ الاستضافة
+const [FLASH_PORT, BANK_PORT] = [7801, 7802, 7803].filter(p => p !== Number(CONFIG.PORT)), FLASH_IN = "http://127.0.0.1:" + FLASH_PORT, BANK_IN = "http://127.0.0.1:" + BANK_PORT;
 const kids = new Set();
 function child(file, env) {
   if (!fs.existsSync(path.join(__dirname, file))) return console.error("❌ الملف ناقص: " + file);
@@ -28,15 +29,31 @@ function startKids() {
   child("flash.js", { PORT: String(FLASH_PORT), BANK_URL: BANK_IN, MONGO_URI: e.FLASH_MONGO_URI || e.MONGO_URI, ...site });
   child("bank.js", { PORT: String(BANK_PORT), FLASH_URL: FLASH_IN, SELF_URL: BANK_IN, KEEP_FLASH_ALIVE: "false", MONGO_URI: e.BANK_MONGO_URI || e.MONGO_URI });
 }
+// ننتظر فلاش لين يقوم (بعد نوم الاستضافة أو إعادة التشغيل) بدل ما نرجّع خطأ
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const ping = () => new Promise(done => {
+  const q = http.get(FLASH_IN + "/healthz", { timeout: 3000 }, r => { r.resume(); done(true); });
+  q.on("timeout", () => q.destroy()); q.on("error", () => done(false));
+});
+async function waitFlash(ms = 60000) {
+  const end = Date.now() + ms;
+  while (!(await ping())) { if (Date.now() > end) return false; await sleep(1000); }
+  return true;
+}
+// نمنع الاستضافة من النوم: زيارة للرابط العام كل 10 دقايق
+const SELF = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
+if (SELF) setInterval(() => fetch(SELF + "/ph-awake").catch(() => {}), 10 * 60 * 1000);
 const inner = t => t.split(FLASH_IN).join("").split(BANK_IN).join("");
 const HOME_BTN = '<script>if(/(^|; )back=1/.test(document.cookie)){var t=setInterval(function(){fetch("/ph-me").then(function(r){return r.json()}).then(function(j){if(j.in){clearInterval(t);location.replace("/go/phone")}}).catch(function(){})},2000)}</script><style>.mobile-menu{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important;overflow-y:auto!important}body{padding-bottom:calc(80px + env(safe-area-inset-bottom))!important}</style><a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
 const app = express(); const BANK_OPEN = `<!DOCTYPE html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#05080f;color:#e8b84a;font-family:system-ui;text-align:center;padding-top:40vh"><h2 id="m">🏛️ جاري فتح بنك فلاش...</h2><script>fetch("/api/bank/sso").then(function(r){return r.json().then(function(j){if(j.url)return location.replace(j.url);document.getElementById("m").innerHTML=(r.status===401?"سجّل دخولك في فلاش مرة وحدة":"تعذر فتح البنك")+'<br><br><a style="color:#fff" href="/go/flash">فتح فلاش</a><br><br><a style="color:#fff" href="/go/phone">الرجوع للجوال</a>'})}).catch(function(){document.getElementById("m").textContent="تعذر الاتصال، حدّث الصفحة"})</script>`;
-app.use((req, res, next) => {
+app.get("/ph-awake", (q, r) => r.send("ok"));
+app.use(async (req, res, next) => {
   if (req.url.split("?")[0] === "/go/bank") { res.setHeader("Set-Cookie", "fl=1; Path=/; SameSite=Lax"); return res.send(BANK_OPEN); }
   const u = req.url, go = /^\/go\/(flashlogin|flash|phone)(\/.*)?$/.exec(u.split("?")[0]);
   if (go) { res.setHeader("Set-Cookie", ["fl=" + (go[1] === "phone" ? 0 : 1) + "; Path=/; SameSite=Lax", "back=" + (go[1] === "flashlogin" ? 1 : 0) + "; Path=/; SameSite=Lax"]); return res.redirect("/" + String(go[2] || "").replace(/^[\/\\]+/, "")); }
   const toFlash = /^\/(auth|verify)\//.test(u) || /(^|;\s*)fl=1/.test(req.headers.cookie || "");
   if (!toFlash || u.startsWith("/ph/")) return next();
+  await waitFlash();
   const p = http.request({ host: "127.0.0.1", port: FLASH_PORT, path: u, method: req.method, headers: { ...req.headers, "accept-encoding": "identity" } }, r => {
     const h = { ...r.headers }; if (h.location) h.location = inner(h.location) || "/";
     if (!/text\/html/.test(h["content-type"] || "")) { res.writeHead(r.statusCode, h); return r.pipe(res); }
@@ -87,7 +104,15 @@ async function auth(q, r, next) {
 }
 // حساب الجوال = حساب فلاش (من نفس جلسة فلاش بهذا الجهاز)
 const flashCache = new Map();
-function flashMe(q) { // يرجع undefined إذا فلاش ما رد
+async function flashMe(q) { // نعيد المحاولة إذا فلاش لسا يقوم
+  await waitFlash();
+  for (let i = 0; ; i++) {
+    const v = await askFlash(q);
+    if (v || i >= 4) return v;
+    await sleep(2000);
+  }
+}
+function askFlash(q) { // يرجع undefined إذا فلاش ما رد
   const cookie = q.headers.cookie || "", hit = flashCache.get(cookie);
   if (!cookie) return Promise.resolve({ in: false });
   if (hit && Date.now() - hit.at < 15000) return Promise.resolve(hit.v);
