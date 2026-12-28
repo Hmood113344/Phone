@@ -10,8 +10,6 @@ const CONFIG = {
   PORT: process.env.PORT || 7800,
 };
 if (!CONFIG.MONGO_URI) { console.error("❌ ضيف المتغير MONGO_URI في الاستضافة"); process.exit(1); }
-// ✏️ اكتب كلامك هنا بين علامتي التنصيص (يطلع وقت تفعيل بصمة الوجه ووقت الفتح فيها)
-const FACE_TEXT = "اكتب كلامك هنا";
 // ===== تشغيل فلاش والبنك من نفس الملف =====
 const http = require("http"), fs = require("fs"), path = require("path"), webpush = require("web-push"), { spawn } = require("child_process");
 // المنافذ الداخلية ما تتعارض مع منفذ الاستضافة
@@ -615,7 +613,7 @@ function client() {
     polling = false;
   };
   setInterval(poll, 2000);
-  const notify = (title, text, go) => { const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
+  const alerts = []; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(30); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
     if (e.t === "call") return poll();
     if (e.t === "sync") return sync();
@@ -623,6 +621,43 @@ function client() {
     if (cur && cur.ch === e.ch && $("#lock").className === "off") return cur.load().catch(() => {});
     if (e.name) { const locked = $("#lock").className !== "off"; notify("💬 " + e.name, locked ? "رسالة جديدة" : e.text, () => feed(e.name, e.ch, true)); }
   };
+  // ===== السحب: من اليسار لوحة التحكم، من النص واليمين الإشعارات =====
+  const pane = document.createElement("div"); pane.id = "pane"; $("#phone").appendChild(pane);
+  const dim = () => $("#phone").style.filter = `brightness(${pref("bri", "100")}%)`; dim();
+  const hide = () => pane.className = "";
+  function showNotes() {
+    pane.innerHTML = `<h2>الإشعارات</h2>${alerts.map((n, i) => `<div class="nt" data-i="${i}"><b>${esc(n.title)}</b><p>${esc(n.text)}</p><small>${t12(n.at)}</small></div>`).join("") || "<p class='nt'>ما فيه إشعارات</p>"}<button id="ncl">مسح الكل</button><button id="px">إغلاق</button>`;
+    pane.className = "on";
+    pane.querySelectorAll("[data-i]").forEach(e => e.onclick = () => { const n = alerts[e.dataset.i]; hide(); if (n.go) n.go(); });
+    $("#ncl").onclick = () => { alerts.length = 0; showNotes(); }; $("#px").onclick = hide;
+  }
+  function control() {
+    const muted = pref("mute", "0") === "1";
+    const tile = (id, ic, t, on) => `<button id="${id}" class="${on ? "on" : ""}"><i>${ic}</i>${t}</button>`;
+    pane.innerHTML = `<h2>لوحة التحكم</h2><div class="cc">${tile("cm", muted ? "🔕" : "🔔", muted ? "صامت" : "الصوت شغال", muted)}${tile("cl", "🔒", "قفل")}${tile("cp", player.paused ? "▶️" : "⏸️", "الموسيقى", !player.paused)}${tile("cc1", "📷", "الكاميرا")}${tile("cc2", "🧮", "الحاسبة")}${tile("cc3", "⚙️", "الإعدادات")}</div><label>☀️ السطوع<input type="range" id="br" min="35" max="100" value="${pref("bri", "100")}"></label><label>🔊 الصوت<input type="range" id="vl" min="0" max="100" value="${vol * 100}"></label><button id="px">إغلاق</button>`;
+    pane.className = "on";
+    $("#cm").onclick = () => { localStorage.setItem("p_mute", muted ? "0" : "1"); player.muted = !muted; control(); };
+    $("#cl").onclick = () => { hide(); close(); lock(); };
+    $("#cp").onclick = async () => { if (player.paused) { if (now < 0) { songs = await api("songs"); playSong(0); } else await player.play(); } else player.pause(); control(); };
+    $("#cc1").onclick = () => { hide(); camera(); }; $("#cc2").onclick = () => { hide(); calc(); }; $("#cc3").onclick = () => { hide(); settings(); };
+    $("#br").oninput = e => { localStorage.setItem("p_bri", e.target.value); dim(); };
+    $("#vl").oninput = e => { vol = e.target.value / 100; player.volume = vol; };
+    $("#px").onclick = hide;
+  }
+  let sw = null;
+  document.addEventListener("touchstart", e => {
+    const t = e.touches[0], b = $("#phone").getBoundingClientRect();
+    sw = e.touches.length === 1 && me && $("#lock").className === "off" && !pane.className && t.clientY - b.top < 90 ? { x: t.clientX, y: t.clientY, left: t.clientX - b.left < b.width / 3 } : null;
+  }, { passive: true });
+  document.addEventListener("touchmove", e => {
+    if (e.touches.length > 1) return e.preventDefault();
+    if (!sw) return;
+    e.preventDefault();
+    const t = e.touches[0];
+    if (t.clientY - sw.y > 60 && Math.abs(t.clientX - sw.x) < 100) { sw.left ? control() : showNotes(); sw = null; }
+  }, { passive: false });
+  // ===== منع التكبير والنسخ =====
+  ["gesturestart", "gesturechange", "dblclick", "contextmenu", "copy", "cut", "selectstart", "dragstart"].forEach(n => document.addEventListener(n, e => { if (!/^(INPUT|TEXTAREA)$/.test(e.target.nodeName) || n.startsWith("gesture")) e.preventDefault(); }, { passive: false }));
   async function listen() {
     if (!me || listening) return; listening = true;
     try {
@@ -673,7 +708,52 @@ function client() {
   }
   const icon = a => `<i style="--c:${a[2]}"><svg viewBox="0 0 24 24"><path d="${G[a[0]]}"/></svg></i>`;
   let cfg = { sold: [], locked: [] };
-  const run = a => cfg.locked.includes(a[0]) ? toast("🔒 " + a[0] + " مقفل من الإدارة") : Promise.resolve(a[3]()).catch(() => {});
+  const jp = (k, d) => JSON.parse(pref(k, d)), save = (k, v) => localStorage.setItem("p_" + k, JSON.stringify(v));
+  const loading = {};
+  const label = n => jp("nm", "{}")[n] || n;
+  const unlocked = async n => !jp("al", "[]").includes(n) || !pref("pin", "") || (await pinPad("رمز " + label(n))) === pref("pin", "") || (toast("الرمز غلط"), false);
+  const run = async a => {
+    if (a[0] in loading) return toast("جاري التحميل...");
+    if (cfg.locked.includes(a[0])) return toast("🔒 " + a[0] + " مقفل من الإدارة");
+    if (await unlocked(a[0])) Promise.resolve(a[3]()).catch(() => {});
+  };
+  function appMenu(a) {
+    const n = a[0], extra = EXTRA.includes(a), locked = jp("al", "[]").includes(n);
+    const m = document.createElement("div"); m.id = "am";
+    m.innerHTML = `<div><span class="app">${icon(a)}</span><b>${esc(label(n))}</b>${[["open", "📂 فتح"], ["first", "⬆️ نقل لأول الصفحة"], ["ren", "✏️ تغيير الاسم"], ["lock", locked ? "🔓 إلغاء قفل التطبيق" : "🔒 قفل برمز"], ["info", "ℹ️ معلومات التطبيق"], ["del", "🗑️ حذف التطبيق"]].map(x => `<button data-m="${x[0]}">${x[1]}</button>`).join("")}</div>`;
+    $("#phone").appendChild(m);
+    m.onclick = async e => {
+      const k = e.target.dataset && e.target.dataset.m;
+      if (!k) { if (e.target === m) m.remove(); return; }
+      m.remove();
+      if (k === "open") return run(a);
+      if (k === "info") return toast(label(n) + " • " + (extra ? "من ستور فلاش" : "تطبيق أساسي"));
+      if (k === "first") save("ord", [n, ...jp("ord", "[]").filter(x => x !== n)]);
+      if (k === "ren") { const t = await form("تغيير الاسم", [["الاسم الجديد"]]); if (!t) return; const all = jp("nm", "{}"); all[n] = String(t[0]).trim().slice(0, 14); save("nm", all); }
+      if (k === "lock") {
+        if (!pref("pin", "")) return toast("أضف رمز دخول من الإعدادات أول");
+        if (await pinPad("رمز الدخول") !== pref("pin", "")) return toast("الرمز غلط");
+        save("al", locked ? jp("al", "[]").filter(x => x !== n) : [...jp("al", "[]"), n]);
+      }
+      if (k === "del") {
+        if (!extra) return toast("تطبيق أساسي ما ينحذف");
+        if (!(await unlocked(n)) || !(await ask("تحذف " + label(n) + "؟"))) return;
+        save("apps", got().filter(x => x !== n));
+      }
+      home();
+    };
+  }
+  function install(a) {
+    const n = a[0]; if (n in loading) return;
+    loading[n] = 0; close(); home();
+    $("#apps").scrollTo({ left: -$("#apps").scrollWidth, behavior: "smooth" });
+    const t = setInterval(() => {
+      loading[n] += 2;
+      const el = document.querySelector(`[data-n="${n}"]`); if (el) el.style.setProperty("--p", loading[n] + "%");
+      if (loading[n] < 100) return;
+      clearInterval(t); delete loading[n]; save("apps", [...new Set([...got(), n])]); home(); beep(1200, .15);
+    }, 70);
+  }
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الموسيقى", "", "#fc3c5c", music]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", jahez], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
@@ -684,8 +764,7 @@ function client() {
     document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => {
       const a = EXTRA[b.dataset.g]; if (got().includes(a[0])) return run(a);
       if (cfg.sold.includes(a[0])) return toast("SOLD OUT من المتجر");
-      b.disabled = true; b.className = "ringload"; let p = 0;
-      const t = setInterval(() => { p += 4; b.style.setProperty("--p", p + "%"); if (p < 100) return; clearInterval(t); localStorage.setItem("p_apps", JSON.stringify([...new Set([...got(), a[0]])])); b.className = "get"; b.disabled = false; b.textContent = "فتح"; home(); beep(1200, .15); }, 80);
+      install(a);
     });
   }
   async function admin() {
@@ -747,9 +826,19 @@ function client() {
     }
     await show("home");
   }
-  const icons = (el, list) => { el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""}">${icon(a)}<span>${a[0]}</span></div>`).join(""); [...el.children].forEach((e, i) => e.onclick = () => run(list[i])); };
+  const icons = (el, list) => {
+    el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""} ${a[0] in loading ? "dl" : ""}" data-n="${a[0]}" style="--p:${loading[a[0]] || 0}%">${icon(a)}<span>${a[0] in loading ? "جاري التحميل" : esc(label(a[0]))}</span></div>`).join("");
+    [...el.children].forEach((e, i) => {
+      let t = 0, held = false, x = 0, y = 0;
+      const stopHold = () => clearTimeout(t);
+      e.onpointerdown = v => { held = false; x = v.clientX; y = v.clientY; if (!(list[i][0] in loading)) t = setTimeout(() => { held = true; if (navigator.vibrate) navigator.vibrate(30); appMenu(list[i]); }, 500); };
+      e.onpointermove = v => { if (Math.abs(v.clientX - x) + Math.abs(v.clientY - y) > 12) stopHold(); };
+      e.onpointerup = e.onpointercancel = e.onpointerleave = stopHold;
+      e.onclick = () => { if (!held) run(list[i]); };
+    });
+  };
   function home() {
-    const d = new Date(), all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 16);
+    const d = new Date(), ord = jp("ord", "[]"), rank = a => ord.includes(a[0]) ? ord.indexOf(a[0]) : 999, all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]) || a[0] in loading)].sort((a, b) => rank(a) - rank(b)), pages = Math.ceil(all.length / 16);
     $("#widgets").innerHTML = `<div class="wg"><small>الرياض</small><h1 id="wt">${wx.t}°</h1><small id="wd">${wx.d}</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
     [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 16, i * 16 + 16)));
@@ -797,7 +886,7 @@ function client() {
   const loadFace = () => faceReady || (faceReady = new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = FA + "/dist/face-api.js"; sc.onload = () => Promise.all([faceapi.nets.tinyFaceDetector, faceapi.nets.faceLandmark68Net, faceapi.nets.faceRecognitionNet].map(n => n.loadFromUri(FA + "/model"))).then(ok, no); sc.onerror = no; document.head.appendChild(sc); }).catch(e => { faceReady = null; throw e; }));
   async function scan(samples) {
     let cam; const m = $("#modal");
-    m.innerHTML = `<div class="scan"><h3>ضع وجهك داخل الدائرة</h3><video class="raw" autoplay playsinline muted></video><canvas class="fv"></canvas><p>${esc(window.FACE_TEXT)}</p><small id="fs">جاري التجهيز...</small></div>`; m.className = "on flash";
+    m.innerHTML = `<div class="scan"><h3>ضع وجهك داخل الدائرة</h3><video class="raw" autoplay playsinline muted></video><canvas class="fv"></canvas><small id="fs">جاري التجهيز...</small></div>`; m.className = "on flash";
     const got = [];
     try {
       cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); const v = m.querySelector("video"); v.srcObject = cam; await v.play(); mirrorFree(v, m.querySelector(".fv"), cam); $("#fs").textContent = "جاري تحميل البصمة (أول مرة تاخذ شوي)..."; await loadFace();
@@ -962,15 +1051,21 @@ video.raw{position:absolute!important;width:2px!important;height:2px!important;o
 #upd{display:none;position:fixed;inset:0;z-index:90;background:linear-gradient(160deg,#0a1628,#05080f);flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}#upd.on{display:flex}.spin{width:70px;height:70px;border-radius:50%;border:5px solid #1d4ed833;border-top-color:#60a5fa;animation:spin 1s linear infinite}@keyframes spin{to{rotate:360deg}}.pbar{width:220px;height:6px;background:#ffffff1f;border-radius:9px;overflow:hidden}.pbar i{display:block;width:40%;height:100%;background:#3b82f6;animation:slide 1.2s ease-in-out infinite alternate}@keyframes slide{to{translate:150% 0}}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
-app.get("/", (q, r) => r.set("Cache-Control", "no-store").send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}
+app.get("/", (q, r) => r.set("Cache-Control", "no-store").send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}
 .lg{background:linear-gradient(145deg,#13233f,#0c172b);border:1px solid #e8b84a33;border-radius:18px;padding:12px;margin-bottom:10px;box-shadow:0 8px 20px #0006}.cr,.lg summary{display:flex;align-items:center;gap:10px;list-style:none}.lg summary::-webkit-details-marker{display:none}.lg .grow{flex:1;min-width:0}.lg small{display:block;color:#94a3b8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.lg .av{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#f5d37a,#a9781c);color:#111;font-style:normal;font-weight:800}.lg em{font-style:normal;border-radius:20px;padding:3px 10px;background:#1d4ed8;font-size:12px}.lg em.ok{background:#15803d;color:#fff}.lg em.no{background:#b91c1c;color:#fff}.lg.live{border-color:#22c55e;box-shadow:0 0 18px #22c55e66}.lg audio{width:100%;margin-top:8px}.chat{margin-top:10px;max-height:320px;overflow-y:auto}.bub{background:#1e3358;border-radius:16px;padding:8px 12px;margin-bottom:8px}.bub b{color:#e8b84a}
 .hero{text-align:center;font-size:64px;border-radius:26px;padding:24px;background:linear-gradient(135deg,#fc3c5c,#6d28d9)}.hero b{display:block;font-size:18px}.hero button{font-size:22px;margin:8px;border-radius:50%;width:56px;height:56px}.trk{display:flex;gap:12px;padding:14px;border-bottom:1px solid #ffffff18}.trk.on{color:#fc3c5c}.trk i{font-style:normal}
 #yp iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:14px}.ybar{display:flex;gap:6px;margin:8px 0}.ybar input{flex:1}.yv{margin-bottom:16px}.yv img{width:100%;border-radius:14px}.yv b,.yv small{display:block}.yv small{color:#999}
+
+html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callout:none}*{touch-action:pan-x pan-y}input[type=range]{touch-action:none}input,textarea,select{font-size:16px!important}img{-webkit-user-drag:none}
+#pane{display:none;position:absolute;inset:0;z-index:24;background:#05080ff2;overflow-y:auto;padding:50px 16px 30px;direction:rtl}#pane.on{display:block;animation:drop .25s}@keyframes drop{from{transform:translateY(-100%)}}#pane h2{margin-bottom:14px}#pane button{width:100%;margin-top:10px}.nt{background:#1c2333;border-radius:18px;padding:12px;margin-bottom:8px}.nt small{color:#999}.cc{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}#pane .cc button{margin:0;aspect-ratio:1;border-radius:22px;background:#232b3d;color:#fff;font-size:13px}#pane .cc button.on{background:#0a84ff}.cc i{display:block;font-style:normal;font-size:28px}#pane label{display:block;background:#1c2333;border-radius:18px;padding:14px;margin-top:10px}#pane input[type=range]{width:100%;height:34px}
+
+.app{position:relative;-webkit-touch-callout:none}.app.dl i{filter:brightness(.45)}.app.dl:after{content:"";position:absolute;top:12px;left:50%;width:36px;height:36px;margin-left:-18px;border-radius:50%;border:2px solid #fff;background:conic-gradient(#fff var(--p),transparent 0);pointer-events:none}
+#am{position:absolute;inset:0;z-index:24;background:#000b;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);display:grid;place-items:center;direction:rtl}#am>div{width:250px;text-align:center}#am button{display:block;width:100%;margin:0;border-radius:0;background:#2a3042;color:#fff;text-align:right;padding:13px 16px;border-bottom:1px solid #ffffff1c}#am button[data-m=open]{border-radius:14px 14px 0 0;margin-top:10px}#am button[data-m=del]{color:#ff453a;border-radius:0 0 14px 14px}
 </style></head><body><div id="phone">
 <header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
 <div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="upd"><div class="spin"></div><h2>تحديث جاري للجوال</h2><p>ثواني ويرجع لك كل شي</p><div class="pbar"><i></i></div></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
-<script>window.FACE_TEXT=${JSON.stringify(FACE_TEXT).replace(/</g, "\\u003c")};window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
+<script>window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(initPush).then(startKids).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
   .catch(e => { console.error("❌ المونقو:", e.message); process.exit(1); });
