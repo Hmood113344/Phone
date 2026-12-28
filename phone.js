@@ -288,6 +288,11 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
     }
   }
   if (b.act === "answer") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id && s.legs[b.uid]) s.legs[b.uid].answer = b.sdp; }
+  if (b.act === "talk") {
+    const s = cySig.get(b.cid); if (!s || s.mon !== q.me._id) return no("مب أنت اللي تستمع على هذي المكالمة");
+    const c = cyLive().find(x => x.cid === b.cid); if (!c) return no("المكالمة انتهت");
+    c.ids.forEach(id => realPush(id, "🎧 مراقب الأمن السيبراني", b.on ? "يتكلم الآن معكم" : "توقف عن الكلام").catch(() => {}));
+  }
   if (b.act === "unlisten") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id) cySig.delete(b.cid); }
   if (b.act === "duty") await col("users").updateOne({ _id: q.me._id }, { $set: { duty: !q.me.duty } });
   if (b.act === "rstatus") { await col("cyreports").updateOne({ _id: b.id }, { $set: { status: t(b.status, 30), handler: q.me.name } }); await log("غيّر حالة بلاغ إلى " + t(b.status, 30)); }
@@ -1589,7 +1594,7 @@ function client() {
     if (cyTab === "الإنذارات") { if (!d.sent.length) cyCard("ما انرسل إنذار للحين"); d.sent.forEach(a => cyCard(`<b>🚨 ${esc(a.by)}</b>  <small>${when(a.sentAt)}</small>\n${esc(a.ar)}\n<b style="color:#15803d">✅ قرأه ${(a.seen || []).length} من ${a.to.length}</b>\n<small>${a.to.map(id => ((a.seen || []).includes(id) ? "✅ " : "⏳ ") + esc(name(id))).join("، ")}</small>`)); }
     if (cyTab === "الرصد") d.flags.forEach(f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`));
     if (cyTab === "المكالمات") {
-      if (cyMon) cyCard("🎧 تستمع الآن", [[cyTalk ? "🔇 وقف التدخل" : "🎙️ تدخل", () => { cyTalk = !cyTalk; cyMic.getTracks().forEach(t => t.enabled = cyTalk); cyDraw(); }], ["إنهاء", async () => { await cyDo({ act: "unlisten", cid: cyMon }); cyStop(); cyDraw(); }]]);
+      if (cyMon) cyCard("🎧 تستمع الآن", [[cyTalk ? "🔇 وقف التدخل" : "🎙️ تدخل", async () => { cyTalk = !cyTalk; cyMic.getTracks().forEach(t => t.enabled = cyTalk); await cyDo({ act: "talk", cid: cyMon, on: cyTalk }).catch(() => {}); cyDraw(); }], ["إنهاء", async () => { await cyDo({ act: "unlisten", cid: cyMon }); cyStop(); cyDraw(); }]]);
       d.calls.forEach(c => cyCard("📞 " + esc(c.name), [["استماع", async () => { cyStop(); try { cyMic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { return toast("اسمح بالمايك"); } cyMic.getTracks().forEach(t => t.enabled = false); await cyDo({ act: "listen", cid: c.cid }); cyMon = c.cid; cyDraw(); }]]));
       if (!d.calls.length) cyCard("ما فيه مكالمات مباشرة");
     }
