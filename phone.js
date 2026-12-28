@@ -197,7 +197,7 @@ app.get("/ph/ivr.mp3", (q, r) => {
   if (from > to) return r.status(416).end();
   r.status(206).set("Content-Range", `bytes ${from}-${to}/${n}`).send(IVR_DATA.subarray(from, to + 1));
 });
-app.get("/api/users", auth, wrap(async (q, r) => r.json(await col("users").find({}, { projection: { name: 1, civil: 1 } }).limit(500).toArray())));
+app.get("/api/users", auth, wrap(async (q, r) => r.json(await col("users").find({}, { projection: { mil: 1, name: 1, civil: 1 } }).limit(500).toArray())));
 
 // ===================== الأمن السيبراني =====================
 const BAD = ["كل زق", "كل تبن", "كل خرا", "زق", "تبن", "يلعن", "حيوان", "كلب", "حمار", "وصخ", "خنيث", "قحبه", "شرموط", "منيوك", "كس امك"];
@@ -238,6 +238,12 @@ const cyEnglish = async ar => {
   try { const j = await get("https://api.mymemory.translated.net/get?langpair=ar|en&q=" + encodeURIComponent(ar)); if (j.responseStatus == 200 && j.responseData.translatedText) return j.responseData.translatedText; } catch (e) {}
   return CY_EN_DEFAULT;
 };
+app.get("/api/cy/card", auth, wrap(async (q, r) => {
+  const c = await flashMe(q) || {};
+  if (c.card) await col("users").updateOne({ _id: q.me._id }, { $set: { mil: c.card } });
+  r.json(c);
+}));
+app.get("/ph/card-photo", (q, r) => http.get(FLASH_IN + "/ph-photo", { headers: { cookie: q.headers.cookie || "", host: q.headers.host, "x-forwarded-proto": "https" } }, x => { r.status(x.statusCode === 200 ? 200 : 404).type(x.headers["content-type"] || "image/jpeg"); x.pipe(r); }).on("error", () => r.status(404).end()));
 const cyLive = () => [...calls].filter(([, c]) => c.answer).map(([to, c]) => ({ cid: c.cid, ids: [c.from, to], name: c.name + " ↔ " + c.toName }));
 
 app.get("/api/cy/me", auth, wrap(async (q, r) => {
@@ -248,7 +254,7 @@ app.get("/api/cy/data", auth, wrap(async (q, r) => {
   const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
   const all = (n, f = {}) => col(n).find(f).sort({ at: -1 }).limit(50).toArray();
   const users = await col("users").find({}, { projection: { name: 1, rank: 1, unit: 1, duty: 1 } }).toArray();
-  r.json({ me, users, msgs: await all("items", { ch: { $in: PUBLIC } }), sent: await col("cyalerts").find({ sentAt: { $ne: null } }).sort({ sentAt: -1 }).limit(30).toArray(), ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
+  r.json({ me, users, msgs: await all("items"), sent: await col("cyalerts").find({ sentAt: { $ne: null } }).sort({ sentAt: -1 }).limit(30).toArray(), ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
 }));
 app.get("/api/cy/user/:id", auth, wrap(async (q, r) => {
   if (!(await cyRole(q)).member) return r.status(403).json({ error: "ممنوع" });
@@ -273,10 +279,12 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
   if (!me.member) return no("للأمن السيبراني فقط");
   if (b.act === "listen") {
     const c = cyLive().find(x => x.cid === b.cid); if (!c || c.ids.includes(q.me._id)) return no("المكالمة انتهت");
-    cySig.clear(); cySig.set(c.cid, { mon: q.me._id, sid: String(now), legs: {} }); await log("استمع لمكالمة " + c.name);
+    const old = cySig.get(b.cid);
+    if (old && old.mon !== q.me._id) return no("فيه مسؤول ثاني يستمع على هذي المكالمة");
+    if (!old) { cySig.set(c.cid, { mon: q.me._id, sid: String(now), legs: {} }); await log("استمع لمكالمة " + c.name); }
   }
   if (b.act === "answer") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id && s.legs[b.uid]) s.legs[b.uid].answer = b.sdp; }
-  if (b.act === "unlisten") cySig.delete(b.cid);
+  if (b.act === "unlisten") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id) cySig.delete(b.cid); }
   if (b.act === "duty") await col("users").updateOne({ _id: q.me._id }, { $set: { duty: !q.me.duty } });
   if (b.act === "rstatus") { await col("cyreports").updateOne({ _id: b.id }, { $set: { status: t(b.status, 30), handler: q.me.name } }); await log("غيّر حالة بلاغ إلى " + t(b.status, 30)); }
   if (b.act === "case") { await col("cycases").insertOne({ _id: String(now), title: t(b.title), suspect: t(b.suspect), evidence: t(b.evidence), team: t(b.team), decision: "", at: now }); await log("فتح قضية " + t(b.title)); }
@@ -352,7 +360,7 @@ app.post("/api/admin", wrap(async (q, r) => {
   if (act === "wipe" && PUBLIC.includes(id)) await col("items").deleteMany({ ch: id });
   if (act === "gift") await col("users").updateMany({}, { $inc: { bal: Math.max(0, Math.floor(+v) || 0) }, $push: { tx: { t: "منحة من الإدارة", v: Math.max(0, Math.floor(+v) || 0) } } });
   if ((act === "sold" || act === "locked") && typeof id === "string") await col("cfg").updateOne({ _id: "apps" }, { [v ? "$addToSet" : "$pull"]: { [act]: id } }, { upsert: true });
-  if (act === "users") return r.json(await col("users").find({}, { projection: { name: 1, civil: 1, bal: 1, banned: 1, pinCmd: 1, rank: 1, unit: 1 } }).limit(500).toArray());
+  if (act === "users") return r.json(await col("users").find({}, { projection: { mil: 1, name: 1, civil: 1, bal: 1, banned: 1, pinCmd: 1, rank: 1, unit: 1 } }).limit(500).toArray());
   if (act === "bal") await col("users").updateOne({ _id: String(id) }, { $set: { bal: Math.max(0, Math.floor(+v) || 0) } });
   if (act === "ban") await col("users").updateOne({ _id: String(id) }, { $set: { banned: !!v } });
   if (act === "msgs" || act === "posts") {
@@ -439,6 +447,8 @@ app.post("/api/call", auth, wrap(async (q, r) => {
   const c = calls.get(id);
   if (c && (c.from === me || id === me)) {
     const same = () => [...calls].filter(([, v]) => v === c).map(([k]) => k);
+    if (q.body.re && c.from === me) c.re = { id: Date.now(), offer: q.body.re };
+    if (q.body.reAns && id === me && c.re && c.re.id === q.body.reId) c.re.answer = q.body.reAns;
     if (answer && id === me) {
       c.answer = answer;
       for (const k of same()) if (k !== me) { calls.delete(k); push(k, { t: "call" }); }
@@ -566,8 +576,8 @@ function client() {
   }
   async function contacts() {
     const a = await api("users");
-    open("الجهات", `<input id="q" placeholder="بحث"><div id="list"></div>`);
-    const draw = () => { $("#list").innerHTML = a.filter(u => u._id !== me._id && u.name.includes($("#q").value)).map(u => `<div class="card row" data-u="${u._id}"><div><b>${esc(u.name)}</b><p class="dim">الرقم العسكري: ${u.civil}</p></div>💬</div>`).join(""); document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => feed("محادثة", "dm_" + [me._id, e.dataset.u].sort().join("_"), true)); };
+    open("الجهات", `<p class="dim" style="text-align:center">🛡️ الرسائل مراقبة من الأمن السيبراني</p><input id="q" placeholder="بحث"><div id="list"></div>`);
+    const draw = () => { $("#list").innerHTML = a.filter(u => u._id !== me._id && u.name.includes($("#q").value)).map(u => `<div class="card row" data-u="${u._id}"><div><b>${esc(u.name)}</b><p class="dim">العسكري: ${esc(u.mil || "—")} · الحساب: ${u.civil}</p></div>💬</div>`).join(""); document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => feed("محادثة", "dm_" + [me._id, e.dataset.u].sort().join("_"), true)); };
     $("#q").oninput = draw; draw();
   }
   async function bank() {
@@ -586,9 +596,19 @@ function client() {
     $("#all").onclick = () => feed("طلبات الحي", "jahez");
   }
   function idCard() {
-    open("الهوية", `<div class="idc"><small>⚡ فلاش — الهوية الرقمية</small><h1>${esc(me.name)}</h1><p>الالرقم العسكري: ${me.civil}</p></div><button id="sv" class="wide">حفظ البطاقة بالاستديو</button><button id="out" class="wide">تبديل الحساب من فلاش</button>`);
-    $("#sv").onclick = async () => { const c = document.createElement("canvas"); c.width = 860; c.height = 540; const x = c.getContext("2d"); x.fillStyle = "#0a1628"; x.fillRect(0, 0, 860, 540); x.strokeStyle = "#e8b84a"; x.lineWidth = 8; x.strokeRect(20, 20, 820, 500); x.fillStyle = "#e8b84a"; x.direction = "rtl"; x.textAlign = "right"; x.font = "bold 44px sans-serif"; x.fillText("⚡ فلاش — الهوية الرقمية", 800, 110); x.fillStyle = "#fff"; x.font = "bold 70px sans-serif"; x.fillText(me.name, 800, 280); x.font = "40px sans-serif"; x.fillText("الرقم العسكري: " + me.civil, 800, 390); await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت ✅"); };
+    api("cy/card").then(c => {
+      me.mil = c.card || "";
+      open("الهوية", `<div style="direction:rtl;border-radius:26px;padding:20px;color:#fff;background:linear-gradient(140deg,#07152f,#153a7a 55%,#07152f);border:2px solid #d4a63a;box-shadow:0 18px 40px #0007">
+        <div style="display:flex;justify-content:space-between;color:#f3d78e;font-weight:900"><span>⚡ NORV · فلاش</span><span>البطاقة العسكرية</span></div>
+        <div style="display:flex;gap:16px;margin-top:18px;align-items:center">
+          <div style="width:96px;height:120px;border-radius:16px;border:2px solid #d4a63a;background:#ffffff14 url(/ph/card-photo) center/cover"></div>
+          <div style="flex:1;line-height:1.9"><div style="font-size:21px;font-weight:900">${esc(c.name || me.name)}</div><div>الرتبة: <b>${esc(c.rank || "—")}</b></div><div>القطاع: <b>${esc(c.unit || "—")}</b></div></div></div>
+        <div style="margin-top:16px;background:#ffffff12;border-radius:14px;padding:10px;text-align:center"><small style="color:#f3d78e">الرقم العسكري</small><div style="font:900 28px monospace;letter-spacing:4px" dir="ltr">${esc(c.card || "—")}</div></div>
+        <div style="height:34px;margin-top:14px;border-radius:6px;background:repeating-linear-gradient(90deg,#fff 0 2px,transparent 2px 5px,#fff 5px 9px,transparent 9px 11px)"></div></div>
+        <button id="sv" class="wide">حفظ البطاقة بالاستديو</button><button id="out" class="wide">فتح فلاش</button>`);
+      $("#sv").onclick = async () => { const c = document.createElement("canvas"); c.width = 860; c.height = 540; const x = c.getContext("2d"); x.fillStyle = "#0a1628"; x.fillRect(0, 0, 860, 540); x.strokeStyle = "#e8b84a"; x.lineWidth = 8; x.strokeRect(20, 20, 820, 500); x.fillStyle = "#e8b84a"; x.direction = "rtl"; x.textAlign = "right"; x.font = "bold 44px sans-serif"; x.fillText("⚡ فلاش — الهوية الرقمية", 800, 110); x.fillStyle = "#fff"; x.font = "bold 70px sans-serif"; x.fillText(me.name, 800, 280); x.font = "40px sans-serif"; x.fillText("الرقم العسكري: " + (me.mil || "-"), 800, 390); await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت ✅"); };
     $("#out").onclick = () => location.href = "/go/flash";
+    }).catch(() => {});
   }
   function dial() {
     open("الهاتف", `<h1 id="n"></h1><div class="grid3 keys">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><button id="call" class="wide">📞 اتصال</button>`);
@@ -819,7 +839,7 @@ function client() {
     c.onclick = e => { if (c.classList.contains("mini") && e.target.tagName !== "BUTTON") c.classList.remove("mini"); };
   };
   async function makePeer() {
-    pc = new RTCPeerConnection({ iceServers: window.ICE });
+    pc = new RTCPeerConnection({ iceServers: window.ICE, bundlePolicy: "max-bundle", iceCandidatePoolSize: 2 });
     pc.onconnectionstatechange = () => { if (!pc) return; if (pc.connectionState === "connected" && !ct) { const at = Date.now(); ct = setInterval(() => { const n = (Date.now() - at) / 1000 | 0; if ($("#cs")) $("#cs").textContent = String(n / 60 | 0).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0"); }, 500); } if (pc.connectionState === "failed") { toast("الشبكة منعت الاتصال (تحتاج TURN)"); hang(true); } };
     mic.getTracks().forEach(t => pc.addTrack(t, mic));
     pc.ontrack = e => { $("#au").srcObject = e.streams[0]; $("#au").play().catch(() => {});
@@ -834,7 +854,7 @@ function client() {
     };
   }
   const ready = async d => { await pc.setLocalDescription(d); await new Promise(ok => { if (pc.iceGatheringState === "complete") return ok(); pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && ok(); setTimeout(ok, 2500); }); return pc.localDescription; };
-  const getMic = async () => { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {} try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); return true; } catch (e) { toast("المايك مقفل: من إعدادات Safari اسمح للمايك لهذا الموقع"); return false; } };
+  const getMic = async () => { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {} try { try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch (e) {} mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); return true; } catch (e) { toast("المايك مقفل: من إعدادات Safari اسمح للمايك لهذا الموقع"); return false; } };
   async function call(u) {
     if (pref("air", "0") === "1") return toast("✈️ وضع الطيران شغال");
     if (pc || busy || ringing) return;
@@ -867,6 +887,33 @@ function client() {
     polling = false;
   };
   setInterval(poll, 2000);
+  // إعادة وصل الصوت إذا علق (مثل روم المحكمة)
+  let badAt = 0, reDone = 0, reBusy = false;
+  ["touchend", "click"].forEach(ev => document.addEventListener(ev, () => { const a = $("#au"); if (pc && a.srcObject && a.paused) a.play().catch(() => {}); }, true));
+  setInterval(async () => {
+    if (!pc || !pc.remoteDescription || ivr || reBusy) { badAt = 0; return; }
+    reBusy = true;
+    try {
+      const a = $("#au"); if (a.srcObject && a.paused) a.play().catch(() => {});
+      const c = await api("call"), state = pc.connectionState;
+      if (c.out && c.out.answer) { // المتصل يطلب إعادة الوصل
+        const re = c.out.re;
+        if (re && re.answer && reDone !== re.id && pc.signalingState === "have-local-offer") { await pc.setRemoteDescription(re.answer); reDone = re.id; badAt = 0; }
+        else if (state === "failed" || state === "disconnected") {
+          if (!badAt) badAt = Date.now();
+          else if (Date.now() - badAt > 4000) {
+            if (pc.signalingState === "have-local-offer") await pc.setLocalDescription({ type: "rollback" });
+            badAt = Date.now() + 6000;
+            await api("call", { to: peer, re: await ready(await pc.createOffer({ iceRestart: true })) });
+          }
+        } else badAt = 0;
+      } else if (c.in && c.in.re && reDone !== c.in.re.id) { // المستقبل يرد
+        const re = c.in.re; await pc.setRemoteDescription(re.offer);
+        await api("call", { to: peer, reId: re.id, reAns: await ready(await pc.createAnswer()) }); reDone = re.id;
+      }
+    } catch (e) {}
+    reBusy = false;
+  }, 2500);
   const alerts = []; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(30); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
     if (e.t === "call") return poll();
@@ -1424,6 +1471,12 @@ function client() {
     if (key) api("me").then(m => { if (applyPin(m) && $("#lock").className !== "off") lock(); }).catch(() => {});
     const l = $("#lock"), pin = pref("pin", ""); let typed = "";
     l.className = ""; l.innerHTML = `<h1>${t12(new Date())}</h1><p id="dots2" dir="${pin ? "ltr" : "rtl"}">${pin ? "○ ○ ○ ○" : "اضغط للفتح"}</p>${pin ? `<div class="pin"><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","مسح","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>` : '<button id="in">فتح الجوال</button>'}${pref("facev", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
+    const cover = document.createElement("div"); let y0 = 0;
+    cover.style.cssText = "position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:90px 0 50px;background:linear-gradient(#0b1f4d,#05070f);color:#fff;touch-action:none";
+    cover.innerHTML = `<h1 style="font-size:72px">${t12(new Date())}</h1><p>︿<br>ارفع للفتح</p>`;
+    cover.onpointerdown = e => y0 = e.clientY;
+    cover.onpointerup = e => { if (y0 - e.clientY < 60) return; cover.remove(); if (!pin) $("#in").click(); };
+    l.appendChild(cover);
     if (!pin) $("#in").onclick = async () => {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
       if (await flashIn()) enter();
@@ -1522,7 +1575,13 @@ function client() {
       cyCard("الإنذار يوصل لأشخاص محددين فقط (لين 20) بعد قبول القائد", [["🚨 إنذار جديد", () => form("🚨 إنذار جديد", [["ready", "رسالة جاهزة", "ready", d.ready], ["text", "الرسالة التحذيرية", "area"], ["to", "المستهدفين", "people", d.users]], "طلب الإرسال", v => ({ act: "alert", text: v.text, to: v.to }))]]);
       d.pending.forEach(a => cyCard(`⏳ <b>بانتظار القائد</b>\n${esc(a.ar)}\n${esc(a.en || "")}`, d.me.lead === "c" ? [["✅ قبول وإرسال", () => cyRun({ act: "approve", id: a._id })]] : []));
     }
-    if (cyTab === "الرسائل") { if (!d.msgs.length) cyCard("ما فيه رسائل"); d.msgs.forEach(x => cyCard(`<b style="color:#1d4ed8">${esc(x.name)}</b> <small style="color:#a27c22">${esc(x.ch)}</small>\n${esc(x.text || "📷 صورة")}\n<small style="color:#64748b">${when(x.at)}</small>`)); }
+    if (cyTab === "الرسائل") {
+      const where = ch => ch.startsWith("dm_") ? "🔒 خاص: " + ch.split("_").slice(1).map(name).join(" ↔ ") : ch.startsWith("dark_") ? "🌑 دارك" : "🌐 " + ch;
+      cyCard(`<input id="cym" placeholder="🔎 ابحث بالاسم أو الكلام" style="${cyIn}">`);
+      const rows = d.msgs.map(x => cyCard(`<div style="display:flex;gap:10px;align-items:center;white-space:normal"><div style="width:44px;height:44px;border-radius:50%;${cyGrad};display:grid;place-items:center;font-weight:900">${esc((x.name || "؟")[0])}</div><div style="flex:1"><b>${esc(x.name)}</b><br><small style="color:#a27c22">${esc(where(x.ch))}</small></div><small style="color:#64748b">${new Date(x.at).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</small></div><div style="margin-top:10px;background:#eef4ff;border-radius:6px 18px 18px 18px;padding:10px 14px">${esc(x.text || "📷 صورة")}</div>`));
+      $("#cym").oninput = e => rows.forEach(c => c.style.display = c.textContent.includes(e.target.value.trim()) ? "" : "none");
+      if (!rows.length) cyCard("ما فيه رسائل");
+    }
     if (cyTab === "الإنذارات") { if (!d.sent.length) cyCard("ما انرسل إنذار للحين"); d.sent.forEach(a => cyCard(`<b>🚨 ${esc(a.by)}</b>  <small>${when(a.sentAt)}</small>\n${esc(a.ar)}\n<b style="color:#15803d">✅ قرأه ${(a.seen || []).length} من ${a.to.length}</b>\n<small>${a.to.map(id => ((a.seen || []).includes(id) ? "✅ " : "⏳ ") + esc(name(id))).join("، ")}</small>`)); }
     if (cyTab === "الرصد") d.flags.forEach(f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`));
     if (cyTab === "المكالمات") {
@@ -1585,9 +1644,8 @@ function client() {
   }, 5000);
   // ===== الاستماع والتدخل =====
   const cyIce = p => new Promise(ok => { if (p.iceGatheringState === "complete") return ok(); p.onicegatheringstatechange = () => p.iceGatheringState === "complete" && ok(); setTimeout(ok, 3000); });
-  const cyNote = document.createElement("div"); cyNote.textContent = "🛡️ الأمن السيبراني يستمع للمكالمة"; cyNote.style.cssText = "display:none;position:fixed;z-index:99998;top:calc(env(safe-area-inset-top,0px) + 4px);left:20%;right:20%;background:#b91c1c;color:#fff;border-radius:12px;padding:4px;text-align:center;font-size:13px"; document.body.appendChild(cyNote);
   function cyStop() { Object.values(cyPeers).forEach(x => { x.p.close(); x.a.srcObject = null; }); cyPeers = {}; if (cyMic) cyMic.getTracks().forEach(t => t.stop()); cyMic = cyMon = null; cyTalk = false; }
-  function cyDrop() { if (cyLeg) { cyLeg.p.close(); cyLeg.a.srcObject = null; cyLeg = null; } cyNote.style.display = "none"; }
+  function cyDrop() { if (cyLeg) { cyLeg.p.close(); cyLeg.a.srcObject = null; cyLeg = null; } }
   setInterval(async () => {
     if (!me || cyBusy || (!pc && !cyMon)) return pc ? null : cyDrop();
     cyBusy = true;
@@ -1611,7 +1669,6 @@ function client() {
           mic.getTracks().forEach(t => p.addTrack(t, mic));
           await p.setLocalDescription(await p.createOffer()); await cyIce(p);
           await cyDo({ act: "offer", cid: s.watch, sdp: p.localDescription });
-          cyNote.style.display = "block";
         } else if (s.answer && !cyLeg.p.remoteDescription) await cyLeg.p.setRemoteDescription(s.answer);
       } else cyDrop();
     } catch (e) {}
@@ -1737,7 +1794,7 @@ html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callou
 <header><span id="clock"></span><span id="carrier">لا توجد شريحة</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
 <div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="upd"><div class="spin"></div><h2>تحديث جاري للجوال</h2><p>ثواني ويرجع لك كل شي</p><div class="pbar"><i></i></div></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
-<script>window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.QURAN=${JSON.stringify(process.env.QURAN_URL || "https://server11.mp3quran.net/yasser/002.mp3")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
+<script>window.ICE=${JSON.stringify([{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun2.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL.split(",").map(x => x.trim()).filter(Boolean), username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.QURAN=${JSON.stringify(process.env.QURAN_URL || "https://server11.mp3quran.net/yasser/002.mp3")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(initPush).then(startKids).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
   .catch(e => { console.error("❌ المونقو:", e.message); process.exit(1); });
