@@ -224,6 +224,12 @@ const CY_READY = [
   ["ألفاظ مسيئة", "تم رصد ألفاظ مسيئة صادرة من حسابك تجاه الآخرين.\nهذا التصرف مخالف للأنظمة ولا يمكن التهاون فيه.\nالتزم بالأدب والاحترام في جميع رسائلك ومكالماتك.\nوفي حال تكرارها سيتم محاسبتك وفق الإجراءات المتبعة.", "Offensive language toward others has been detected from your account.\nThis behavior is against the regulations and will not be tolerated.\nBe polite and respectful in all your messages and calls.\nIf it is repeated, you will be held accountable under the applicable procedures."],
   ["اشتباه احتيال أو حوالة", "تم رصد نشاط مشبوه على حسابك يتعلق بتعاملات مالية.\nالحالة الآن قيد المتابعة والتحقيق لدى الأمن السيبراني.\nيجب عليك مراجعة القطاع وتوضيح ما حدث في أقرب وقت.\nتجاهل هذه الرسالة قد يؤدي إلى تجميد حسابك.", "Suspicious financial activity has been detected on your account.\nThe case is now being monitored and investigated by Cyber Security.\nYou must visit the sector and explain what happened as soon as possible.\nIgnoring this message may lead to your account being frozen."]
 ];
+CY_READY.push(
+  ["استدعاء للتحقيق", "مطلوب منك الحضور إلى قطاع الأمن السيبراني للتحقيق.\nتوجد ملاحظة مسجلة على حسابك تحتاج إلى توضيح منك.\nالرجاء التواصل مع أحد المنسوبين في أقرب وقت.\nعدم الحضور سيعرضك للإجراءات المتبعة.", "You are required to report to the Cyber Security sector for questioning.\nThere is a note on your account that needs your clarification.\nPlease contact one of the officers as soon as possible.\nFailure to attend will result in the applicable procedures."],
+  ["إزعاج وسبام", "تم رصد إرسال متكرر ومزعج من حسابك.\nهذا التصرف يضر بالآخرين ويعطل الخدمة.\nتوقف عن تكرار الرسائل فوراً.\nوفي حال استمرارك سيتم تجميد حسابك.", "Repeated and disruptive messaging has been detected from your account.\nThis behavior harms others and disrupts the service.\nStop repeating messages immediately.\nIf you continue, your account will be frozen."],
+  ["محاولة اختراق", "تم رصد محاولة وصول غير مصرح بها من حسابك.\nهذا يعد من أخطر المخالفات لدى الأمن السيبراني.\nتم فتح ملف بالواقعة وجاري التحقيق فيها.\nأي محاولة أخرى ستواجه بإجراء صارم.", "An unauthorized access attempt has been detected from your account.\nThis is one of the most serious violations for Cyber Security.\nA case file has been opened and is under investigation.\nAny further attempt will be met with strict action."],
+  ["تنبيه توعوي", "تنبيه من الأمن السيبراني لحمايتك.\nلا تشارك رقمك السري أو بياناتك مع أي شخص.\nلا تحول مبالغ لشخص لا تعرفه.\nوإذا لاحظت شيئاً مشبوهاً أرسل بلاغاً فوراً.", "A safety notice from Cyber Security.\nDo not share your password or personal data with anyone.\nDo not transfer money to someone you do not know.\nIf you notice anything suspicious, send a report immediately."]
+);
 const cyEnglish = async ar => {
   const ready = CY_READY.find(x => x[1] === ar.replace(/\r/g, ""));
   if (ready) return ready[2];
@@ -242,7 +248,7 @@ app.get("/api/cy/data", auth, wrap(async (q, r) => {
   const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
   const all = (n, f = {}) => col(n).find(f).sort({ at: -1 }).limit(50).toArray();
   const users = await col("users").find({}, { projection: { name: 1, rank: 1, unit: 1, duty: 1 } }).toArray();
-  r.json({ me, users, ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
+  r.json({ me, users, msgs: await all("items", { ch: { $in: PUBLIC } }), sent: await col("cyalerts").find({ sentAt: { $ne: null } }).sort({ sentAt: -1 }).limit(30).toArray(), ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
 }));
 app.get("/api/cy/user/:id", auth, wrap(async (q, r) => {
   if (!(await cyRole(q)).member) return r.status(403).json({ error: "ممنوع" });
@@ -263,6 +269,7 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
   const ok = () => r.json({ ok: 1 }), no = e => r.status(403).json({ error: e });
   if (b.act === "report") { await col("cyreports").insertOne({ _id: String(now), name: q.me.name, text: t(b.text), status: "جديد", at: now }); return ok(); }
   if (b.act === "offer") { const s = cySig.get(b.cid); if (s && cyLive().some(c => c.cid === b.cid && c.ids.includes(q.me._id))) s.legs[q.me._id] = { offer: b.sdp }; return ok(); }
+  if (b.act === "seen") { await col("cyalerts").updateOne({ _id: String(b.id), to: q.me._id }, { $addToSet: { seen: q.me._id } }); return ok(); }
   if (!me.member) return no("للأمن السيبراني فقط");
   if (b.act === "listen") {
     const c = cyLive().find(x => x.cid === b.cid); if (!c || c.ids.includes(q.me._id)) return no("المكالمة انتهت");
@@ -1469,9 +1476,9 @@ function client() {
   let cyD, cyTab = "إنذار", cyMon = null, cyLeg = null, cyPeers = {}, cyTalk = false, cyMic = null, cyBusy = false, cyMember = false;
   const cyDo = b => api("cy/do", b);
   const cyRun = b => cyDo(b).then(() => { toast("تم ✅"); return cyLoad(); });
-  const CY_TABS = [["إنذار", "🚨"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["القضايا", "📁"], ["بحث", "🔎"], ["المنسوبين", "👥"], ["اللوق", "📜"]];
+  const CY_TABS = [["إنذار", "🚨"], ["الإنذارات", "📡"], ["الرسائل", "💬"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["القضايا", "📁"], ["بحث", "🔎"], ["المنسوبين", "👥"], ["اللوق", "📜"]];
   const cyIn = "width:100%;box-sizing:border-box;padding:13px;border-radius:14px;border:1.5px solid #dbe4f3;background:#f7f9fd;color:#0f172a;font-size:16px;margin-top:6px;font-family:inherit";
-  const cyGrad = "background:linear-gradient(135deg,#2563eb,#06b6d4);color:#fff;border:0";
+  const cyGrad = "background:linear-gradient(135deg,#0b1f4d,#1d4ed8);color:#fff;border:1px solid #e8c36a";
   // فورم منبثق: text / area / select / people
   const cySheet = (title, fields, okText) => new Promise(done => {
     const m = document.createElement("div"); m.style.cssText = "position:fixed;inset:0;z-index:9000;background:#0f172a66;display:flex;align-items:flex-end;direction:rtl";
@@ -1495,23 +1502,28 @@ function client() {
     if (v) { await cyDo({ act: "report", text: v.kind + ": " + v.text }); toast("وصل بلاغك ✅"); }
   }]);
   const cyCard = (html, btns = []) => {
-    const c = document.createElement("div"); c.style.cssText = "background:#fff;color:#0f172a;border-radius:20px;padding:14px;margin-top:10px;box-shadow:0 4px 16px #1e3a8a14;white-space:pre-wrap;line-height:1.7"; c.innerHTML = html;
-    if (btns.length) { const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;margin-top:10px"; btns.forEach(([t, f]) => { const b = document.createElement("button"); b.textContent = t; b.style.cssText = cyGrad + ";flex:1;padding:11px;border-radius:13px;font-weight:700"; b.onclick = f; row.appendChild(b); }); c.appendChild(row); }
-    $("#cyl").appendChild(c); return c;
+    const c = document.createElement("div"); c.style.cssText = "background:linear-gradient(180deg,#fff,#fbf8f0);color:#0f172a;border-radius:22px;padding:16px;margin-top:12px;border:1px solid #e8c36a66;border-right:5px solid #d4a63a;box-shadow:0 10px 26px #0b1f4d1f;white-space:pre-wrap;line-height:1.8"; c.innerHTML = html;
+    if (btns.length) { const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;margin-top:12px"; btns.forEach(([t, f]) => { const b = document.createElement("button"); b.textContent = t; b.style.cssText = cyGrad + ";flex:1;padding:12px;border-radius:14px;font-weight:800;box-shadow:0 6px 14px #1d4ed840"; b.onclick = f; row.appendChild(b); }); c.appendChild(row); }
+    $("#cyl").appendChild(c); c.animate([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: 300, easing: "ease-out" }); return c;
   };
   async function cyLoad() { cyD = await api("cy/data"); cyDraw(); }
   function cyDraw() {
     if ($("#win").dataset.app !== "الأمن السيبراني") return;
     const d = cyD, name = id => (d.users.find(u => u._id === id) || {}).name || "", when = a => new Date(a).toLocaleString("ar-SA");
-    $("#body").innerHTML = `<div style="background:#eef4ff;color:#0f172a;min-height:100%;padding:12px;border-radius:22px;direction:rtl">
-      <div style="${cyGrad};border-radius:24px;padding:18px"><div style="font-size:21px;font-weight:800">🛡️ الأمن السيبراني</div><div style="display:flex;justify-content:space-between;margin-top:12px;text-align:center">${[["مكالمات", d.calls.length], ["بلاغات جديدة", d.reports.filter(x => x.status === "جديد").length], ["قضايا مفتوحة", d.cases.filter(x => !x.decision).length]].map(([t, n]) => `<div><b style="font-size:24px">${n}</b><br><small>${t}</small></div>`).join("")}</div></div>
-      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px">${CY_TABS.map(([t, i]) => `<button data-t="${t}" style="border:0;border-radius:16px;padding:10px 2px;font-size:12px;font-weight:700;${t === cyTab ? cyGrad : "background:#fff;color:#334155"}"><div style="font-size:22px">${i}</div>${t}</button>`).join("")}</div><div id="cyl"></div></div>`;
+    $("#body").innerHTML = `<div style="background:radial-gradient(circle at 50% 0,#dbe7ff,#f6f3ea 60%);color:#0f172a;min-height:100%;padding:12px;border-radius:24px;direction:rtl">
+      <div style="${cyGrad};border-radius:28px;padding:20px;box-shadow:0 16px 34px #0b1f4d55;position:relative;overflow:hidden">
+        <div style="position:absolute;left:-30px;top:-40px;width:160px;height:160px;border-radius:50%;background:radial-gradient(#e8c36a55,transparent 70%)"></div>
+        <div style="display:flex;align-items:center;gap:12px"><div style="font-size:30px;width:54px;height:54px;display:grid;place-items:center;border-radius:18px;border:1.5px solid #e8c36a;background:#ffffff14">🛡️</div><div><div style="font-size:21px;font-weight:900">الأمن السيبراني</div><small style="color:#f3d78e">NORV · مركز العمليات</small></div></div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:16px;text-align:center">${[["مكالمات", d.calls.length], ["بلاغات جديدة", d.reports.filter(x => x.status === "جديد").length], ["قضايا مفتوحة", d.cases.filter(x => !x.decision).length]].map(([t, n]) => `<div style="background:#ffffff17;border:1px solid #ffffff2e;border-radius:16px;padding:8px"><b style="font-size:25px;color:#f3d78e">${n}</b><br><small>${t}</small></div>`).join("")}</div></div>
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:7px;margin-top:14px">${CY_TABS.map(([t, i]) => `<button data-t="${t}" style="border-radius:18px;padding:10px 1px;font-size:11px;font-weight:800;box-shadow:0 5px 12px #0b1f4d1a;${t === cyTab ? cyGrad : "background:#fff;color:#0b1f4d;border:1px solid #e8c36a55"}"><div style="font-size:22px">${i}</div>${t}</button>`).join("")}</div><div id="cyl"></div></div>`;
     document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { cyTab = b.dataset.t; cyDraw(); });
     const form = async (title, fields, ok, make) => { const v = await cySheet(title, fields, ok); if (v) await cyRun(make(v)); };
     if (cyTab === "إنذار") {
       cyCard("الإنذار يوصل لأشخاص محددين فقط (لين 20) بعد قبول القائد", [["🚨 إنذار جديد", () => form("🚨 إنذار جديد", [["ready", "رسالة جاهزة", "ready", d.ready], ["text", "الرسالة التحذيرية", "area"], ["to", "المستهدفين", "people", d.users]], "طلب الإرسال", v => ({ act: "alert", text: v.text, to: v.to }))]]);
       d.pending.forEach(a => cyCard(`⏳ <b>بانتظار القائد</b>\n${esc(a.ar)}\n${esc(a.en || "")}`, d.me.lead === "c" ? [["✅ قبول وإرسال", () => cyRun({ act: "approve", id: a._id })]] : []));
     }
+    if (cyTab === "الرسائل") { if (!d.msgs.length) cyCard("ما فيه رسائل"); d.msgs.forEach(x => cyCard(`<b style="color:#1d4ed8">${esc(x.name)}</b> <small style="color:#a27c22">${esc(x.ch)}</small>\n${esc(x.text || "📷 صورة")}\n<small style="color:#64748b">${when(x.at)}</small>`)); }
+    if (cyTab === "الإنذارات") { if (!d.sent.length) cyCard("ما انرسل إنذار للحين"); d.sent.forEach(a => cyCard(`<b>🚨 ${esc(a.by)}</b>  <small>${when(a.sentAt)}</small>\n${esc(a.ar)}\n<b style="color:#15803d">✅ قرأه ${(a.seen || []).length} من ${a.to.length}</b>\n<small>${a.to.map(id => ((a.seen || []).includes(id) ? "✅ " : "⏳ ") + esc(name(id))).join("، ")}</small>`)); }
     if (cyTab === "الرصد") d.flags.forEach(f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`));
     if (cyTab === "المكالمات") {
       if (cyMon) cyCard("🎧 تستمع الآن", [[cyTalk ? "🔇 وقف التدخل" : "🎙️ تدخل", () => { cyTalk = !cyTalk; cyMic.getTracks().forEach(t => t.enabled = cyTalk); cyDraw(); }], ["إنهاء", async () => { await cyDo({ act: "unlisten", cid: cyMon }); cyStop(); cyDraw(); }]]);
@@ -1556,7 +1568,7 @@ function client() {
         </div>
         <svg viewBox="0 0 48 44" width="40" style="flex:none;margin:12px 0"><path d="M24 3 46 41H2z" fill="#ffd60a" stroke="#ffd60a" stroke-width="4" stroke-linejoin="round"/><path d="M24 16v12M24 35v.5" stroke="#000" stroke-width="5" stroke-linecap="round"/></svg>
       </div></div>`;
-    const at = Date.now(); o.onclick = () => { if (Date.now() - at > 800) o.remove(); };
+    const at = Date.now(); o.onclick = () => { if (Date.now() - at > 800) { o.remove(); cyDo({ act: "seen", id: a._id }).catch(() => {}); } };
     document.documentElement.appendChild(o);
     o.firstElementChild.animate([{ transform: "translateY(-120%)" }, { transform: "translateY(0)" }], { duration: 420, easing: "cubic-bezier(.2,.9,.3,1.15)" });
     // هزة خفيفة للشاشة
