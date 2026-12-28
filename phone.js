@@ -754,7 +754,7 @@ function client() {
     pane.className = "on";
     $("#cm").onclick = () => { localStorage.setItem("p_mute", muted ? "0" : "1"); player.muted = !muted; control(); };
     $("#cl").onclick = () => { hide(); close(); lock(); };
-    $("#cp").onclick = async () => { if (player.paused) { if (now < 0) { songs = await api("songs"); playSong(0); } else await player.play(); } else player.pause(); control(); };
+    $("#cp").onclick = async () => { if (player.paused) { if (now === -1) { songs = await api("songs"); playSong(0); } else await player.play(); } else player.pause(); control(); };
     $("#cc1").onclick = () => { hide(); camera(); }; $("#cc2").onclick = () => { hide(); calc(); }; $("#cc3").onclick = () => { hide(); settings(); };
     $("#br").oninput = e => { localStorage.setItem("p_bri", e.target.value); dim(); };
     $("#vl").oninput = e => { vol = e.target.value / 100; player.volume = vol; };
@@ -792,21 +792,24 @@ function client() {
   };
   G["يوتيوب"] = "M3 6h18v12H3zM10 9l5 3-5 3z"; G["الأصوات"] = "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0";
   const player = new Audio(); let songs = [], now = -1;
-  const playSong = i => { if (!songs.length) return; now = (i + songs.length) % songs.length; player.src = "/song/" + songs[now]._id; player.play().catch(() => {}); paintSongs(); };
+  const playSong = i => { if (!songs.length) return; now = (i + songs.length) % songs.length; player.loop = false; player.src = "/song/" + songs[now]._id; player.play().catch(() => {}); paintSongs(); };
   player.onended = () => playSong(now + 1);
   player.onplay = player.onpause = () => paintSongs();
+  const playBaqara = () => { if (now === -2) return player.paused ? player.play().catch(() => {}) : player.pause(); now = -2; player.loop = true; player.src = window.QURAN; player.play().catch(() => toast("تعذر تشغيل القرآن")); paintSongs(); };
   function paintSongs() {
+    const bq = $("#bq"); if (bq) { const on = now === -2 && !player.paused; bq.classList.toggle("on", on); bq.querySelector("em").textContent = on ? "❚❚" : "▶"; }
     const el = $("#sl"); if (!el) return;
     el.innerHTML = songs.map((x, i) => `<div class="trk ${i === now ? "on" : ""}" data-s="${i}"><i>${i === now && !player.paused ? "❚❚" : "▶"}</i><b>${esc(x.name)}</b></div>`).join("") || "<p class='dim'>ما فيه أصوات للحين</p>";
     el.querySelectorAll("[data-s]").forEach(e => e.onclick = () => +e.dataset.s !== now ? playSong(+e.dataset.s) : player.paused ? player.play() : player.pause());
-    $("#np").textContent = now < 0 ? "اختر صوت" : songs[now].name;
+    $("#np").textContent = now === -2 ? "سورة البقرة" : now < 0 ? "اختر صوت" : songs[now].name;
   }
   async function music() {
-    open("الأصوات", `<div class="hero">🔊<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><div id="sl"></div>`);
+    open("الأصوات", `<div class="hero">🔊<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><button id="bq"><small>📌 ثابت</small><span>﷽</span><b>سورة البقرة</b><i>الشيخ ياسر الدوسري</i><em>▶</em></button><div id="sl"></div>`);
+    $("#bq").onclick = playBaqara;
     const playing = now >= 0 && songs[now] && songs[now]._id;
-    songs = await api("songs"); now = songs.findIndex(x => x._id === playing);
-    $("#pv").onclick = () => playSong(now - 1); $("#nx").onclick = () => playSong(now + 1);
-    $("#pp").onclick = () => now < 0 ? playSong(0) : player.paused ? player.play() : player.pause();
+    songs = await api("songs"); if (now !== -2) now = songs.findIndex(x => x._id === playing);
+    $("#pv").onclick = () => playSong(now < 0 ? -1 : now - 1); $("#nx").onclick = () => playSong(now < 0 ? 0 : now + 1);
+    $("#pp").onclick = () => now === -1 ? playSong(0) : player.paused ? player.play() : player.pause();
     paintSongs();
   }
   const ytId = t => (/(?:youtu\.be\/|[?&]v=|shorts\/|embed\/)([\w-]{11})/.exec(t) || [])[1];
@@ -1253,6 +1256,7 @@ html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callou
 #phone #inc button{flex:none;width:48px!important;height:48px!important;margin:0!important;padding:0!important;border:0;border-radius:50%!important;color:#fff;font-size:22px;display:grid;place-items:center}
 #phone #inc #ino{background:#ff3b30!important}#phone #inc #iyes{background:#30c759!important}
 #quran{display:flex;direction:rtl;align-items:center;gap:14px;width:100%;max-width:340px;box-sizing:border-box;margin:0 auto;padding:16px 18px;border-radius:24px;text-align:right;color:#fff;background:linear-gradient(135deg,#053b2a,#0f6b4a);border:1px solid #e8b84a;box-shadow:0 14px 34px #0009;animation:drop .4s}
+#bq{display:block;position:relative;width:100%;margin:0 0 14px;padding:22px 16px 18px;border:2px solid #e8b84a;border-radius:28px;text-align:center;color:#fff;background:radial-gradient(circle at 50% 0,#17805a,#06402d 55%,#021a13);box-shadow:0 0 0 5px #06402d,0 0 0 6px #e8b84a66,0 18px 40px #000b}#bq small{position:absolute;top:10px;right:14px;font-size:11px;color:#f5d27a}#bq span{display:block;font-size:30px;color:#f5d27a}#bq b{display:block;font-size:28px;margin:4px 0;color:#fff;text-shadow:0 0 18px #e8b84a99}#bq i{display:block;font-style:normal;font-size:14px;color:#cfe9dd}#bq em{display:inline-grid;place-items:center;width:58px;height:58px;margin-top:12px;border-radius:50%;font-style:normal;font-size:22px;color:#111;background:linear-gradient(145deg,#ffe29a,#c9951f)}#bq.on{animation:bqg 2s infinite alternate}@keyframes bqg{to{box-shadow:0 0 0 5px #06402d,0 0 0 6px #e8b84a,0 0 34px #e8b84a88}}
 #quran i{font-style:normal;font-size:34px}#quran b{display:block;font-size:17px;color:#f5d27a}#quran small{display:block;margin-top:4px;font-size:13px;color:#fff}#quran em{display:inline-grid;place-items:center;width:26px;height:26px;margin:0 3px;border-radius:50%;background:#e8b84a;color:#111;font-style:normal;font-weight:800}
 </style></head><body><div id="phone">
 <header><span id="clock"></span><span id="carrier">لا توجد شريحة</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
