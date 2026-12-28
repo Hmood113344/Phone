@@ -1661,6 +1661,7 @@ function client() {
           if (cyPeers[uid]) continue;
           const p = new RTCPeerConnection({ iceServers: window.ICE }), a = new Audio(); cyPeers[uid] = { p, a };
           p.ontrack = e => { a.srcObject = e.streams[0]; a.play().catch(() => {}); };
+          p.onconnectionstatechange = () => { if (p.connectionState === "connected") toast("🎧 متصل بصوت أحد الأطراف"); if (p.connectionState === "failed") toast("🎧 تعذر الاتصال الصوتي (يحتاج TURN)"); };
           await p.setRemoteDescription(leg.offer); cyMic.getTracks().forEach(t => p.addTrack(t, cyMic));
           await p.setLocalDescription(await p.createAnswer()); await cyIce(p);
           await cyDo({ act: "answer", cid: cyMon, uid, sdp: p.localDescription });
@@ -1670,6 +1671,7 @@ function client() {
         if (!cyLeg) {
           const p = new RTCPeerConnection({ iceServers: window.ICE }), a = new Audio(); cyLeg = { p, a, sid: s.sid };
           p.ontrack = e => { a.srcObject = e.streams[0]; a.play().catch(() => {}); };
+          p.onconnectionstatechange = () => console.log("cy-leg:", p.connectionState);
           mic.getTracks().forEach(t => p.addTrack(t, mic));
           await p.setLocalDescription(await p.createOffer()); await cyIce(p);
           await cyDo({ act: "offer", cid: s.watch, sdp: p.localDescription });
