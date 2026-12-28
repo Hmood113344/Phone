@@ -134,6 +134,7 @@ app.get("/api/live", auth, (q, r) => {
 app.get("/api/me", auth, wrap(async (q, r) => {
   const f = await flashMe(q);
   if (f && (!f.in || f.uid !== q.me.fuid)) return r.status(401).json({ error: "سجّل دخولك في فلاش" });
+  if (f && (f.unit !== q.me.unit || f.rank !== q.me.rank)) { Object.assign(q.me, { unit: f.unit, rank: f.rank }); await col("users").updateOne({ _id: q.me._id }, { $set: { unit: f.unit, rank: f.rank } }); }
   const admin = !!(f && f.boss); r.json({ ...q.me, admin, hidePanel: !admin });
 }));
 app.post("/api/name", auth, wrap(async (q, r) => {
