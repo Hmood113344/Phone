@@ -614,16 +614,49 @@ function client() {
     $("#cl").onclick = wipe; $("#sv").onclick = async () => { await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت ✅"); };
   }
   function snake() {
-    open("الثعبان", `<h3 id="sc">0</h3><canvas id="cv" width="300" height="300"></canvas><div class="grid3 keys" dir="ltr"><span></span><button data-d="0,-1">▲</button><span></span><button data-d="-1,0">◀</button><button data-d="0,1">▼</button><button data-d="1,0">▶</button></div>`);
-    const x = $("#cv").getContext("2d"); let s = [[7, 7]], d = [1, 0], moved = d, f = [11, 7];
-    document.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { const n = b.dataset.d.split(",").map(Number); if (n[0] !== -moved[0] || n[1] !== -moved[1]) d = n; });
-    timer = setInterval(() => {
-      const h = [s[0][0] + d[0], s[0][1] + d[1]]; moved = d;
-      if (h[0] < 0 || h[0] > 14 || h[1] < 0 || h[1] > 14 || s.some(p => p + "" === h + "")) { clearInterval(timer); return toast("خسرت! نقاطك " + (s.length - 1)); }
+    open("الثعبان", `<div class="ghud"><b id="gs">0</b><span>🏆 ${best("snk")}</span></div><div class="gwrap"><canvas class="game" width="340" height="420"></canvas><div id="gover"></div></div><p class="dim">اسحب بأي اتجاه • كل 5 تفاحات يزيد المستوى</p>`);
+    const c = $("#body canvas.game"), x = c.getContext("2d"), W = 17, H = 21, S = 20;
+    let s = [[8, 10], [7, 10], [6, 10]], d = [1, 0], turns = [], score = 0, eaten = 0, gold = null, last = 0, sx, sy, over = false, bits = [];
+    const free = () => { let p; do p = [Math.random() * W | 0, Math.random() * H | 0]; while (s.some(q => q + "" === p + "")); return p; };
+    let food = free();
+    c.onpointerdown = e => { sx = e.clientX; sy = e.clientY; c.setPointerCapture(e.pointerId); };
+    c.onpointermove = e => {
+      const dx = e.clientX - sx, dy = e.clientY - sy; if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) return;
+      const n = Math.abs(dx) > Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)], p = turns[turns.length - 1] || d;
+      if (turns.length < 2 && (n[0] ? !p[0] : !p[1])) turns.push(n);
+      sx = e.clientX; sy = e.clientY;
+    };
+    const step = () => {
+      d = turns.shift() || d;
+      const h = [(s[0][0] + d[0] + W) % W, (s[0][1] + d[1] + H) % H];
+      if (s.slice(0, -1).some(p => p + "" === h + "")) return over = true;
       s.unshift(h);
-      if (h + "" === f + "") { do f = [Math.random() * 15 | 0, Math.random() * 15 | 0]; while (s.some(p => p + "" === f + "")); } else s.pop();
-      x.fillStyle = "#111"; x.fillRect(0, 0, 300, 300); x.fillStyle = "#d33"; x.fillRect(f[0] * 20, f[1] * 20, 18, 18); x.fillStyle = "#3d6"; s.forEach(p => x.fillRect(p[0] * 20, p[1] * 20, 18, 18)); $("#sc").textContent = s.length - 1;
-    }, 180);
+      const ate = h + "" === food + "", star = gold && h + "" === gold.p + "";
+      if (ate || star) {
+        score += star ? 50 : 10; if (ate) { eaten++; food = free(); if (eaten % 4 === 0) gold = { p: free(), t: 45 }; } if (star) gold = null;
+        for (let i = 0; i < 14; i++) bits.push({ x: h[0] * S + 10, y: h[1] * S + 10, vx: Math.random() * 8 - 4, vy: Math.random() * 8 - 4, t: 4 });
+        beep(star ? 900 : 620, .05);
+      }
+      if (!ate) s.pop();
+      if (gold && --gold.t < 0) gold = null;
+    };
+    const dot = (p, col, r) => { x.fillStyle = x.shadowColor = col; x.shadowBlur = 16; x.beginPath(); x.arc(p[0] * S + 10, p[1] * S + 10, r, 0, 7); x.fill(); x.shadowBlur = 0; };
+    const draw = () => {
+      x.fillStyle = "#04120c"; x.fillRect(0, 0, 340, 420);
+      x.fillStyle = "#0a2418"; for (let i = 0; i < W * H; i += 2) x.fillRect(i % W * S, (i / W | 0) * S, S, S);
+      dot(food, "#f43f5e", 8); if (gold) dot(gold.p, "#fbbf24", 9 + gold.t % 3);
+      for (let i = s.length - 1; i >= 0; i--) dot(s[i], `hsl(${150 + i * 4},85%,${i ? 52 : 68}%)`, i ? Math.max(6, 10 - i / 8) : 11);
+      const h = s[0]; x.fillStyle = "#000"; [-1, 1].forEach(k => { x.beginPath(); x.arc(h[0] * S + 10 + d[0] * 4 + d[1] * 4 * k, h[1] * S + 10 + d[1] * 4 + d[0] * 4 * k, 2.2, 0, 7); x.fill(); });
+      bits.forEach(p => { p.x += p.vx; p.y += p.vy; p.t--; x.fillStyle = "#fde68a"; x.fillRect(p.x, p.y, 4, 4); }); bits = bits.filter(p => p.t > 0);
+      $("#gs").textContent = score;
+    };
+    const loop = now => {
+      if (!c.isConnected || $("#win").className !== "on") return;
+      if ($("#lock").className === "off" && now - last > Math.max(70, 170 - (eaten / 5 | 0) * 16)) { last = now; step(); if (!over) draw(); }
+      if (over) return gameOver("snk", score, snake);
+      requestAnimationFrame(loop);
+    };
+    draw(); requestAnimationFrame(loop);
   }
   function recorder() {
     open("المسجل", `<button id="go" class="wide">🎙️ ابدأ التسجيل</button><div id="list"></div>`);
@@ -934,17 +967,64 @@ function client() {
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
-  G["ألعاب فلاش"] = "M7 7h10a5 5 0 0 1 5 6l-1 4a2.5 2.5 0 0 1-4 1l-2-3H9l-2 3a2.5 2.5 0 0 1-4-1l-1-4a5 5 0 0 1 5-6zM7 10v4M5 12h4M16 11h.1M18 13h.1";
+  Object.assign(G, { "فلاش بلاست": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
   const best = (k, v) => { const b = Math.max(+pref("hs_" + k, 0), v || 0); localStorage.setItem("p_hs_" + k, b); return b; };
   const GAMES = [["space", "🚀", "حرب الفضاء", "دمّر الغزاة قبل ما يوصلونك", "#4c1d95"], ["road", "🏎️", "مطاردة الرياض", "تفادى السيارات وكل شوي أسرع", "#9f1239"], ["brick", "🧱", "كاسر الطوب", "لا تطيح الكورة", "#075985"], ["merge", "🔢", "2048", "اسحب وادمج لين توصلها", "#92400e"], ["snk", "🐍", "الثعبان", "الكلاسيكية", "#166534"]];
-  function gamesHub() {
-    open("ألعاب فلاش", `<div class="ghero">⚡ ألعاب فلاش<small>حطم رقمك القياسي</small></div>${GAMES.map(g => `<button class="gcard" data-game="${g[0]}" style="--g:${g[4]}"><span>${g[1]}</span><div><b>${g[2]}</b><small>${g[3]}</small></div><em>🏆 ${best(g[0])}</em></button>`).join("")}`);
-    document.querySelectorAll("[data-game]").forEach(b => b.onclick = () => { const k = b.dataset.game; k === "snk" ? snake() : k === "merge" ? merge() : arcade(k); });
+  function blast() {
+    open("فلاش بلاست", `<div class="ghud"><b id="gs">0</b><span>🏆 ${best("blast")}</span></div><div class="gwrap"><canvas class="game" width="336" height="460"></canvas><div id="gover"></div></div><p class="dim">اسحب وصوّب ثم ارفع إصبعك</p>`);
+    const c = $("#body canvas.game"), x = c.getContext("2d");
+    let level = 0, count = 1, bx = 168, nextX = null, balls = [], bricks = [], aim = null, queue = 0, clock = 0, last = 0, over = false, dir;
+    const row = () => {
+      level++; bricks.forEach(b => b.y += 40);
+      const bonus = Math.random() * 7 | 0;
+      for (let i = 0; i < 7; i++) if (i === bonus) bricks.push({ x: i * 48 + 2, y: 42, plus: 1, n: 1 }); else if (Math.random() < .55) bricks.push({ x: i * 48 + 2, y: 42, n: Math.random() < .15 ? level * 2 : level });
+      over = bricks.some(b => !b.plus && b.y >= 400); bricks = bricks.filter(b => b.y < 400);
+    };
+    row();
+    const point = e => { const r = c.getBoundingClientRect(), px = (e.clientX - r.left) * 336 / r.width, py = (e.clientY - r.top) * 460 / r.height; aim = Math.max(-2.95, Math.min(-.19, Math.atan2(Math.min(py, 430) - 448, px - bx))); };
+    c.onpointerdown = e => { if (queue || balls.length) return; c.setPointerCapture(e.pointerId); point(e); };
+    c.onpointermove = e => { if (aim !== null) point(e); };
+    c.onpointerup = () => { if (aim === null) return; dir = aim; aim = null; queue = count; nextX = null; clock = 0; };
+    c.onpointercancel = () => aim = null;
+    const move = q => {
+      q.x += q.vx; if (q.x < 6 || q.x > 330) { q.vx *= -1; q.x = Math.max(6, Math.min(330, q.x)); }
+      q.y += q.vy; if (q.y < 6) { q.vy = Math.abs(q.vy); q.y = 6; }
+      const b = bricks.find(b => b.n > 0 && q.x > b.x - 5 && q.x < b.x + 49 && q.y > b.y - 5 && q.y < b.y + 41);
+      if (!b) return;
+      if (b.plus) { b.n = 0; count++; return beep(880, .05); }
+      const ox = q.x - q.vx; if (ox <= b.x - 5 || ox >= b.x + 49) { q.vx *= -1; q.x = ox; } else { q.vy *= -1; q.y += q.vy; }
+      b.n--; if (!b.n) beep(520, .04);
+    };
+    const step = () => {
+      if (queue && clock++ % 5 === 0) { balls.push({ x: bx, y: 448, vx: Math.cos(dir) * 7, vy: Math.sin(dir) * 7 }); queue--; }
+      balls.forEach(q => { move(q); move(q); if (q.y > 450 && q.vy > 0) { q.done = 1; if (nextX === null) nextX = q.x; } });
+      const busy = balls.length || queue; balls = balls.filter(q => !q.done); bricks = bricks.filter(b => b.n > 0);
+      if (busy && !balls.length && !queue) { bx = nextX; row(); }
+    };
+    const draw = () => {
+      x.fillStyle = "#0b0820"; x.fillRect(0, 0, 336, 460);
+      x.textAlign = "center"; x.textBaseline = "middle"; x.font = "bold 16px sans-serif";
+      bricks.forEach(b => {
+        if (b.plus) { x.strokeStyle = "#4ade80"; x.lineWidth = 3; x.beginPath(); x.arc(b.x + 22, b.y + 18, 12, 0, 7); x.stroke(); x.fillStyle = "#4ade80"; return x.fillText("+1", b.x + 22, b.y + 19); }
+        const col = `hsl(${(b.n * 23 + 190) % 360},85%,58%)`; x.fillStyle = x.shadowColor = col; x.shadowBlur = 10; x.fillRect(b.x, b.y, 44, 36); x.shadowBlur = 0; x.fillStyle = "#fff"; x.fillText(b.n, b.x + 22, b.y + 19);
+      });
+      if (aim !== null) { x.fillStyle = "#fff9"; for (let i = 1; i < 16; i++) { let px = bx + Math.cos(aim) * i * 20; const py = 448 + Math.sin(aim) * i * 20; if (px < 0) px = -px; if (px > 336) px = 672 - px; x.beginPath(); x.arc(px, py, 2.5, 0, 7); x.fill(); } }
+      x.fillStyle = x.shadowColor = "#67e8f9"; x.shadowBlur = 12; balls.forEach(q => { x.beginPath(); x.arc(q.x, q.y, 5, 0, 7); x.fill(); });
+      if (!balls.length) { x.beginPath(); x.arc(bx, 448, 7, 0, 7); x.fill(); x.shadowBlur = 0; x.fillText("×" + count, Math.max(20, Math.min(316, bx)), 428); }
+      x.shadowBlur = 0; $("#gs").textContent = level;
+    };
+    const loop = now => {
+      if (!c.isConnected || $("#win").className !== "on") return;
+      if ($("#lock").className === "off" && now - last >= 15) { last = now; step(); draw(); }
+      if (over) return gameOver("blast", level, blast);
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
   }
   function gameOver(k, score, again) {
     const top = best(k, score);
     $("#gover").innerHTML = `<h2>انتهت اللعبة</h2><h1>${score}</h1><p>🏆 الأفضل ${top}</p><button id="re">العب مرة ثانية</button><button id="gb">كل الألعاب</button>`;
-    $("#gover").className = "on"; $("#re").onclick = again; $("#gb").onclick = gamesHub; beep(180, .4);
+    $("#gover").className = "on"; $("#re").onclick = again; $("#gb").onclick = () => store("games"); beep(180, .4);
   }
   function arcade(k) {
     const title = GAMES.find(g => g[0] === k)[2];
@@ -1028,17 +1108,28 @@ function client() {
     el.onpointerup = e => { const dx = e.clientX - sx, dy = e.clientY - sy; if (Math.max(Math.abs(dx), Math.abs(dy)) > 25) move(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "r" : "l") : (dy > 0 ? "d" : "u")); };
     add(); add(); draw();
   }
-  EXTRA.push(["ألعاب فلاش", "", "#7c3aed", gamesHub]);
+  EXTRA.push(["فلاش بلاست", "", "#6d28d9", blast], ["حرب الفضاء", "", "#4c1d95", () => arcade("space")], ["مطاردة الرياض", "", "#be123c", () => arcade("road")], ["كاسر الطوب", "", "#0369a1", () => arcade("brick")], ["2048", "", "#92400e", merge]);
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
   const got = () => JSON.parse(pref("apps", "[]"));
-  async function store() {
+  async function store(tab) {
     cfg = await api("cfg");
-    open("ستور فلاش", EXTRA.map((a, i) => { const have = got().includes(a[0]), sold = !have && cfg.sold.includes(a[0]); return `<div class="row item"><span class="app">${icon(a)}</span><b>${a[0]}${sold ? '<em>SOLD OUT</em>' : ""}</b><button class="get" data-g="${i}">${have ? "فتح" : sold ? "نفد" : "تحميل"}</button></div>`; }).join(""));
-    document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => {
-      const a = EXTRA[b.dataset.g]; if (got().includes(a[0])) return run(a);
-      if (cfg.sold.includes(a[0])) return toast("SOLD OUT من المتجر");
-      install(a);
-    });
+    const isGame = a => ["فلاش بلاست", "الثعبان", "حرب الفضاء", "مطاردة الرياض", "كاسر الطوب", "2048"].includes(a[0]), find = n => EXTRA.find(a => a[0] === n);
+    const DESC = { "فلاش بلاست": "صوّب وفجّر الطوب", "الثعبان": "نيون ومستويات ونجمة ذهبية", "سناب": "صوّر وشارك لحظتك", "تيك توك": "مقاطع ما تخلص", "الملاحظات": "اكتب وانحفظ" };
+    const state = a => { const have = got().includes(a[0]); return { have, sold: !have && cfg.sold.includes(a[0]) }; };
+    const get = a => { const t = state(a); return `<button class="get ${t.sold ? "red" : ""}" data-g="${esc(a[0])}">${a[0] in loading ? "..." : t.have ? "فتح" : t.sold ? "SOLD OUT" : "تحميل"}</button>`; };
+    const line = (a, i) => `<div class="row item">${i ? `<b class="num">${i}</b>` : ""}<span class="app">${icon(a)}</span><div class="grow"><b>${a[0]}</b><small>${DESC[a[0]] || (isGame(a) ? "لعبة" : "تطبيق")}</small></div>${get(a)}</div>`;
+    const hero = (n, emoji, tag, g) => `<div class="shero" style="--g:${g}"><small>${tag}</small><span>${emoji}</span><div class="row"><div class="grow"><b>${n}</b><small>${DESC[n]}</small></div>${get(find(n))}</div></div>`;
+    const bind = () => document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { const a = find(b.dataset.g), t = state(a); if (t.have) return run(a); if (t.sold) return toast("SOLD OUT من المتجر"); install(a); });
+    const show = t => {
+      const list = EXTRA.filter(a => t === "games" ? isGame(a) : t === "apps" ? !isGame(a) : true);
+      const page = t === "today" ? `${hero("فلاش بلاست", "🧱", "لعبة اليوم", "#4c1d95")}${hero("الثعبان", "🐍", "لا تفوتك", "#065f46")}<h3>تطبيقات مميزة</h3>${["سناب", "تيك توك", "الملاحظات"].map((n, i) => line(find(n), i + 1)).join("")}`
+        : t === "search" ? `<input id="ss" placeholder="ابحث في الستور"><div id="sl">${list.map(a => line(a)).join("")}</div>` : list.map(a => line(a)).join("");
+      open("ستور فلاش", `<div class="store">${page}</div><div class="snav stabs">${[["today", "⭐", "مميز"], ["games", "🎮", "ألعاب"], ["apps", "🧩", "تطبيقات"], ["search", "🔎", "بحث"]].map(n => `<button data-st="${n[0]}" class="${n[0] === t ? "on" : ""}">${n[1]}<small>${n[2]}</small></button>`).join("")}</div>`);
+      $("#body").scrollTop = 0; bind();
+      document.querySelectorAll("[data-st]").forEach(b => b.onclick = () => show(b.dataset.st));
+      if (t === "search") $("#ss").oninput = e => { $("#sl").innerHTML = list.filter(a => a[0].includes(e.target.value.trim())).map(a => line(a)).join("") || "<p class='dim'>ما لقينا شي</p>"; bind(); };
+    };
+    show(typeof tab === "string" ? tab : "today");
   }
   async function admin() {
     if (!me.admin) return toast("لكبار المسؤولين فقط");
@@ -1248,7 +1339,10 @@ function client() {
   }, 4000);
 }
 
-const CSS = `.ghero{background:linear-gradient(135deg,#7c3aed,#0ea5e9);border-radius:24px;padding:26px;font-size:28px;font-weight:900;margin-bottom:12px;box-shadow:0 0 30px #7c3aed88}.ghero small{display:block;font-size:13px;font-weight:400}
+const CSS = `#win[data-app="ستور فلاش"] #body{display:flex;flex-direction:column}#win[data-app="ستور فلاش"] #body:before{content:none!important}.store{flex:1 0 auto}.store small{display:block;color:#94a3b8;font-size:12px}.store h3{margin:14px 0 4px}.num{flex:none!important;color:#fbbf24;font-size:20px}
+.shero{background:radial-gradient(120% 90% at 50% 0%,var(--g),#0b0b16);border:1px solid #ffffff2e;border-radius:26px;padding:18px;margin-bottom:12px;box-shadow:0 14px 34px #000a}.shero>span{display:block;text-align:center;font-size:92px;filter:drop-shadow(0 0 22px #ffffff88);animation:bob 2.4s ease-in-out infinite alternate}@keyframes bob{to{transform:translateY(-10px) scale(1.06)}}.shero b{font-size:21px}.shero small{color:#e2e8f0}
+.stabs .on{color:#60a5fa!important}
+.ghero{background:linear-gradient(135deg,#7c3aed,#0ea5e9);border-radius:24px;padding:26px;font-size:28px;font-weight:900;margin-bottom:12px;box-shadow:0 0 30px #7c3aed88}.ghero small{display:block;font-size:13px;font-weight:400}
 .gcard{display:flex;gap:14px;align-items:center;width:100%;text-align:right;margin-bottom:10px;background:linear-gradient(135deg,var(--g),#0b0b12)!important;border:1px solid #ffffff2e!important;border-radius:22px!important;box-shadow:0 8px 22px #0008}.gcard span{font-size:40px}.gcard div{flex:1}.gcard small{display:block;color:#cbd5e1}.gcard em{font-style:normal;color:#fbbf24}
 .ghud{display:flex;justify-content:space-between;font-size:24px;margin-bottom:8px}.gwrap{position:relative;max-width:340px;margin:auto}canvas.game{width:100%;max-width:100%;touch-action:none;border:2px solid #7c3aed;box-shadow:0 0 28px #7c3aed77}
 #gover{display:none;position:absolute;inset:0;background:#000c;border-radius:14px;flex-direction:column;align-items:center;justify-content:center;gap:10px}#gover.on{display:flex}#gover h1{font-size:56px;color:#fbbf24}#gover button{width:70%;background:#7c3aed}
