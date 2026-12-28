@@ -839,7 +839,7 @@ function client() {
   const hang = tell => { stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
   const callUI = (name, state, answer) => {
     const c = $("#call"), btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
-    c.innerHTML = `<div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p><small>🔴 المكالمة مسجلة ومتاحة للإدارة</small></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
+    c.innerHTML = `<div id="cysec" style="display:none;background:#b45309;color:#fff;padding:7px 10px;border-radius:14px;text-align:center;font-size:13px;font-weight:700;margin:0 10px 8px">🎧 الأمن السيبراني داخل المكالمة</div><div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p><small>🔴 المكالمة مسجلة ومتاحة للإدارة</small></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
     c.className = "on"; $("#end").onclick = () => hang(true);
     if (answer) return;
     $("#cmute").onclick = e => { if (!mic) return; const t = mic.getAudioTracks()[0]; t.enabled = !t.enabled; e.currentTarget.classList.toggle("act", !t.enabled); };
@@ -1672,6 +1672,7 @@ function client() {
           await cyDo({ act: "answer", cid: cyMon, uid, sdp: p.localDescription });
         }
       } else if (s.watch && mic) {
+        const b = $("#cysec"); if (b) b.style.display = "block";
         if (cyLeg && cyLeg.sid !== s.sid) cyDrop();
         if (!cyLeg) {
           const p = new RTCPeerConnection({ iceServers: window.ICE }), a = new Audio(); cyLeg = { p, a, sid: s.sid };
@@ -1681,7 +1682,7 @@ function client() {
           await p.setLocalDescription(await p.createOffer()); await cyIce(p);
           await cyDo({ act: "offer", cid: s.watch, sdp: p.localDescription });
         } else if (s.answer && !cyLeg.p.remoteDescription) await cyLeg.p.setRemoteDescription(s.answer);
-      } else cyDrop();
+      } else { const b = $("#cysec"); if (b) b.style.display = "none"; cyDrop(); }
     } catch (e) {}
     cyBusy = false;
   }, 2000);
