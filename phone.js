@@ -151,7 +151,7 @@ app.get("/api/yt", auth, wrap(async (q, r) => {
   const v = ((await res.json()).items || []).map(i => ({ id: i.id.videoId, t: i.snippet.title, c: i.snippet.channelTitle, img: i.snippet.thumbnails.medium.url }));
   if (ytCache.size > 300) ytCache.clear(); ytCache.set(s, { v, at: Date.now() }); r.json(v);
 }));
-// ===== الموسيقى (يرفعها كبار المسؤولين) =====
+// ===== الأصوات (يرفعها كبار المسؤولين) =====
 app.get("/api/songs", auth, wrap(async (q, r) => r.json(await col("songs").find({}, { projection: { data: 0 } }).sort({ at: -1 }).toArray())));
 app.post("/api/song", auth, async (q, r, n) => (await isBoss(q)) ? n() : r.status(403).json({ error: "لكبار المسؤولين فقط" }),
   express.raw({ type: "application/octet-stream", limit: "12mb" }), wrap(async (q, r) => {
@@ -171,6 +171,23 @@ app.get("/song/:id", wrap(async (q, r) => {
   if (start > end) return r.status(416).end();
   r.status(206).set("Content-Range", `bytes ${start}-${end}/${b.length}`).send(b.subarray(start, end + 1));
 }));
+const PLANS = [1, 2, 3, 6, 12].map(m => ({ m, price: m * 15 }));
+const addMonths = (t, m) => { const d = new Date(t), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + m); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return d.getTime(); };
+const buying = new Set();
+app.get("/api/sim", auth, (q, r) => r.json({ until: q.me.sim || 0, plans: PLANS }));
+app.post("/api/sim", auth, wrap(async (q, r) => {
+  const plan = PLANS.find(p => p.m === +q.body.m); if (!plan) return r.status(400).json({ error: "باقة غير معروفة" });
+  if (buying.has(q.me._id)) return r.status(429).json({ error: "عملية الشراء شغالة" });
+  buying.add(q.me._id);
+  try {
+    const res = await fetch(BANK_IN + "/api/internal/sim-charge", { method: "POST", headers: { "Content-Type": "application/json", "x-internal-key": String(process.env.INTERNAL_API_KEY || "").trim() }, body: JSON.stringify({ discord: q.me.fuid, amount: plan.price, note: "شريحة MOI - " + plan.m + " شهر" }), signal: AbortSignal.timeout(15000) }).catch(() => null);
+    const j = res && await res.json().catch(() => null);
+    if (!j || !j.success) return r.status(400).json({ error: (j && j.msg) || "بنك فلاش ما رد، تأكد من رصيدك قبل تعيد المحاولة" });
+    const me = await col("users").findOne({ _id: q.me._id }), until = addMonths(Math.max(Date.now(), me.sim || 0), plan.m);
+    await col("users").updateOne({ _id: q.me._id }, { $set: { sim: until } }); r.json({ until });
+  } finally { buying.delete(q.me._id); }
+}));
+app.get("/ivr.mp3", (q, r) => r.sendFile(path.join(__dirname, "ivr.mp3"), e => e && !r.headersSent && r.sendStatus(404)));
 app.get("/api/users", auth, wrap(async (q, r) => r.json(await col("users").find({}, { projection: { name: 1, civil: 1 } }).limit(500).toArray())));
 
 // القنوات: عامة + خاصة (dm بين شخصين، والدارك بكود)
@@ -279,6 +296,7 @@ app.post("/api/call", auth, wrap(async (q, r) => {
   if (offer) {
     const u = await col("users").findOne({ _id: String(to) }); if (!u) return r.status(404).json({ error: "ما لقيناه" });
     const old = calls.get(u._id); if (old && old.from !== me && Date.now() - old.at < 45000) return r.status(409).json({ error: "الخط مشغول" });
+    if (!(q.me.sim > Date.now())) return r.status(402).json({ error: "ما عندك شريحة، فعّلها من تطبيق شريحة MOI" });
     const cid = crypto.randomUUID();
     calls.set(u._id, { cid, from: me, name: q.me.name, toName: u.name, offer, at: Date.now() });
     await col("calls").insertOne({ _id: cid, by: me, from: q.me.name, to: u.name, at: Date.now() });
@@ -447,34 +465,84 @@ function client() {
   // ===== تطبيقات إضافية =====
   const pref = (k, d) => localStorage.getItem("p_" + k) || d;
   const WALLS = { "أزرق": "radial-gradient(120% 60% at 0% 75%,#5ec8d8,transparent 60%),radial-gradient(120% 70% at 100% 100%,#2b6fd6,transparent 60%),radial-gradient(90% 50% at 90% 20%,#7a4fd0,transparent 60%),#081a3a", "ذهبي": "linear-gradient(160deg,#4a3808,#0a0804)", "بنفسجي": "linear-gradient(160deg,#3b1670,#08050f)", "أحمر": "linear-gradient(160deg,#5c0f16,#0b0405)", "أسود": "#000" };
-  const apply = () => { $("#phone").style.background = WALLS[pref("wall", "أزرق")]; document.documentElement.style.setProperty("--a", pref("accent", "#e8b84a")); $("#widgets").style.display = pref("wg", "1") === "1" ? "" : "none"; };
+  const apply = () => { $("#phone").style.background = pref("wimg", "") ? `url(${pref("wimg", "")}) center/cover` : WALLS[pref("wall", "أزرق")]; document.documentElement.style.setProperty("--fs", pref("fs", "1")); document.documentElement.style.setProperty("--a", pref("accent", "#e8b84a")); $("#widgets").style.display = pref("wg", "1") === "1" ? "" : "none"; };
+  const on = (k, d) => pref(k, d) === "1", put = (k, v) => { try { localStorage.setItem("p_" + k, v); } catch (e) { toast("الذاكرة ممتلئة"); } apply(); };
+  const row = (id, ic, c, t, v) => `<button class="sr" id="${id}"><i style="background:${c}">${ic}</i><span>${t}</span><small>${v || ""}</small><em>‹</em></button>`;
+  const tog = (id, t, v) => `<button class="sr" id="${id}"><span>${t}</span><u class="${v ? "on" : ""}"></u></button>`;
+  const box = h => `<div class="sg">${h}</div>`;
+  const tap = (id, f) => { const el = $("#" + id); if (el) el.onclick = f; };
+  function page(title, html) {
+    open("الإعدادات", `<button id="bk">› رجوع</button><h2>${title}</h2>${html}`);
+    tap("bk", settings);
+  }
   function settings() {
-    open("الإعدادات", `<div class="card">الخلفية<div class="grid3">${Object.keys(WALLS).map(w => `<button data-w="${w}">${w}</button>`).join("")}</div></div><div class="card row">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}" style="width:70px;height:44px"></div><button class="wide" id="wg">إظهار/إخفاء الودجت</button><button class="wide" id="snd">صوت الإنذار: ${pref("snd", "1") === "1" ? "شغال" : "مقفل"}</button><button class="wide" id="clr">مسح الاستديو</button><button class="wide" id="lk">قفل الجوال</button><div class="card dim">جوال فلاش • الإصدار 2</div>`);
-    const set = (k, v) => { localStorage.setItem("p_" + k, v); apply(); };
-    $("#body").insertAdjacentHTML("afterbegin", `<button class="wide" id="np">🔔 تفعيل إشعارات جوالك</button>`);
-    $("#np").onclick = enablePush;
-    setTimeout(() => $("#body").insertAdjacentHTML("afterbegin", `<div class="card friend"><i class="av big">${esc(me.name[0])}</i><div><b>${esc(me.name)}</b><p class="dim">${esc(me.rank || "عسكري")} • قطاع ${esc(me.unit || "غير محدد")}<br>الرقم العسكري ${me.civil}</p></div></div>`));
-    document.querySelectorAll("[data-w]").forEach(b => b.onclick = () => set("wall", b.dataset.w));
-    $("#ac").oninput = e => set("accent", e.target.value);
-    $("#wg").onclick = () => set("wg", pref("wg", "1") === "1" ? "0" : "1");
-    $("#snd").onclick = () => { set("snd", pref("snd", "1") === "1" ? "0" : "1"); settings(); };
-    $("#clr").onclick = async () => { if (!await ask("تمسح كل الصور؟")) return; (await db()).transaction("p", "readwrite").objectStore("p").clear(); toast("انمسحت"); };
-    $("#lk").onclick = lock;
-    $("#body").insertAdjacentHTML("afterbegin", `<button class="wide" id="pc">${pref("pin", "") ? "تغيير أو حذف رمز الدخول" : "إضافة رمز دخول"}</button><button class="wide" id="face">${pref("facev", "") ? "إلغاء بصمة الوجه" : "تفعيل بصمة الوجه"}</button>`);
+    open("الإعدادات", `<input id="ss" placeholder="🔎 بحث"><div id="sm">${box(`<button class="sr" id="me"><i class="av">${esc(me.name[0])}</i><span><b>${esc(me.name)}</b><br><small>حسابي العسكري</small></span><em>‹</em></button>`)}${box(tog("air", "✈️ وضع الطيران", on("air", "0")) + row("nt", "🔔", "#ff3b30", "الإشعارات") + row("snp", "🔊", "#ff2d55", "الأصوات", on("mute", "0") ? "صامت" : ""))}${box(row("wl", "🖼️", "#32ade6", "الخلفية") + row("ds", "☀️", "#0a84ff", "الشاشة والعرض"))}${box(row("se", "🔒", "#34c759", "الوجه ورمز الدخول") + row("pv", "✋", "#5856d6", "الخصوصية"))}${box(row("ap", "🧩", "#8e8e93", "التطبيقات والتخزين") + row("ab", "ℹ️", "#636366", "حول الجوال"))}</div>`);
+    $("#ss").oninput = e => document.querySelectorAll("#sm .sr").forEach(r => r.style.display = r.textContent.includes(e.target.value) ? "" : "none");
+    tap("me", accountPage); tap("nt", notePage); tap("snp", soundPage); tap("wl", wallPage); tap("ds", showPage); tap("se", secPage); tap("pv", privPage); tap("ap", appsPage); tap("ab", aboutPage);
+    tap("air", () => { put("air", on("air", "0") ? "0" : "1"); settings(); });
+  }
+  const info = (t, v) => `<div class="sr"><span>${t}</span><small>${esc(v)}</small></div>`;
+  function accountPage() {
+    page("حسابي العسكري", `<div class="mid"><i class="av big">${esc(me.name[0])}</i></div>` + box(info("الاسم", me.name) + info("الرتبة", me.rank || "عسكري") + info("القطاع", me.unit || "غير محدد") + info("الرقم العسكري", me.civil) + info("الرصيد", me.bal + "$")));
+  }
+  function notePage() {
+    page("الإشعارات", box(row("np", "🔔", "#ff3b30", "تفعيل إشعارات جهازك") + tog("mn", "تنبيه الرسائل داخل الجوال", on("msgn", "1"))));
+    tap("np", enablePush); tap("mn", () => { put("msgn", on("msgn", "1") ? "0" : "1"); notePage(); });
+  }
+  function soundPage() {
+    page("الأصوات", box(tog("sm1", "الوضع الصامت", on("mute", "0")) + tog("snd", "صوت الإنذار", on("snd", "1"))) + box(`<label class="sl">مستوى الصوت<input type="range" id="vl" min="0" max="100" value="${vol * 100}"></label>`));
+    tap("sm1", () => { put("mute", on("mute", "0") ? "0" : "1"); player.muted = on("mute", "0"); soundPage(); });
+    tap("snd", () => { put("snd", on("snd", "1") ? "0" : "1"); soundPage(); });
+    $("#vl").oninput = e => { vol = e.target.value / 100; player.volume = vol; };
+  }
+  function wallPage() {
+    page("الخلفية", `<div class="walls">${Object.keys(WALLS).map(w => `<button data-w="${w}" style="background:${WALLS[w]}">${w}</button>`).join("")}</div>` + box(`<label class="sl">صورة من جهازك<input type="file" id="wf" accept="image/*"></label>`));
+    document.querySelectorAll("[data-w]").forEach(x => x.onclick = () => { localStorage.removeItem("p_wimg"); put("wall", x.dataset.w); toast("تم ✅"); });
+    $("#wf").onchange = e => {
+      const f = e.target.files[0]; if (!f) return;
+      const img = new Image(); img.onload = () => { const c = document.createElement("canvas"), k = Math.min(1, 1200 / Math.max(img.width, img.height)); c.width = img.width * k; c.height = img.height * k; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); put("wimg", c.toDataURL("image/jpeg", .75)); URL.revokeObjectURL(img.src); toast("تم ✅"); };
+      img.src = URL.createObjectURL(f);
+    };
+  }
+  function showPage() {
+    page("الشاشة والعرض", box(`<label class="sl">السطوع<input type="range" id="br" min="35" max="100" value="${pref("bri", "100")}"></label><label class="sl">حجم الخط<input type="range" id="fz" min="0.85" max="1.25" step="0.05" value="${pref("fs", "1")}"></label><label class="sl">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}"></label>`) + box(tog("wg", "إظهار الودجت", on("wg", "1"))));
+    $("#br").oninput = e => { put("bri", e.target.value); $("#phone").style.filter = `brightness(${e.target.value}%)`; };
+    $("#fz").oninput = e => put("fs", e.target.value);
+    $("#ac").oninput = e => put("accent", e.target.value);
+    tap("wg", () => { put("wg", on("wg", "1") ? "0" : "1"); showPage(); });
+  }
+  function secPage() {
+    page("الوجه ورمز الدخول", box(row("pc", "🔢", "#34c759", pref("pin", "") ? "تغيير أو حذف الرمز" : "إضافة رمز دخول") + row("face", "🙂", "#30b0c7", pref("facev", "") ? "إلغاء بصمة الوجه" : "تفعيل بصمة الوجه") + row("lk", "🔒", "#8e8e93", "قفل الجوال الآن")));
+    tap("lk", lock);
     $("#pc").onclick = async () => {
       if (pref("pin", "") && await pinPad("الرمز الحالي") !== pref("pin", "")) return toast("الرمز غلط");
       const n = await pinPad("رمز جديد"); if (!n) return;
       if (await pinPad("أعد كتابة الرمز") !== n) return toast("الرمزين مو متطابقين");
-      set("pin", n); settings();
+      set("pin", n); secPage();
     };
     $("#face").onclick = async () => {
       if (!pref("pin", "")) return toast("أضف رمز دخول أول");
       if (await pinPad("أدخل الرمز") !== pref("pin", "")) return toast("الرمز غلط");
-      if (pref("facev", "")) { localStorage.removeItem("p_facev"); return settings(); }
+      if (pref("facev", "")) { localStorage.removeItem("p_facev"); return secPage(); }
       if (!await ask("🔒 صورتك ما تنحفظ ولا تنرسل. تنحفظ بصمة رقمية لوجهك في جهازك بس. تفعّلها؟")) return;
       const d = await scan(2); if (!d) return;
-      set("facev", JSON.stringify(d)); toast("تسجل وجهك ✅"); settings();
+      set("facev", JSON.stringify(d)); toast("تسجل وجهك ✅"); secPage();
     };
+  }
+  function privPage() {
+    page("الخصوصية", box(row("mc", "🎤", "#ff9500", "إذن المايك") + row("cmr", "📷", "#3f3f46", "إذن الكاميرا")) + `<p class="dim">المكالمات تتسجل، والرسائل تشوفها إدارة اللعبة.</p>`);
+    const perm = async c => { try { (await navigator.mediaDevices.getUserMedia(c)).getTracks().forEach(t => t.stop()); toast("مسموح ✅"); } catch (e) { toast("مقفل، فعّله من إعدادات Safari"); } };
+    tap("mc", () => perm({ audio: true })); tap("cmr", () => perm({ video: true }));
+  }
+  function appsPage() {
+    const list = got().filter(n => EXTRA.some(a => a[0] === n));
+    page("التطبيقات والتخزين", box(list.map((n, i) => `<button class="sr" data-rm="${i}"><span>${esc(label(n))}</span><small class="red">حذف</small></button>`).join("") || info("ما حملت تطبيقات", "")) + box(row("clr", "🗑️", "#ff3b30", "مسح الاستديو")));
+    document.querySelectorAll("[data-rm]").forEach(x => x.onclick = async () => { const n = list[x.dataset.rm]; if (!(await unlocked(n)) || !(await ask("تحذف " + label(n) + "؟"))) return; save("apps", got().filter(y => y !== n)); home(); appsPage(); });
+    tap("clr", async () => { if (!await ask("تمسح كل الصور؟")) return; (await db()).transaction("p", "readwrite").objectStore("p").clear(); toast("انمسحت"); });
+  }
+  function aboutPage() {
+    page("حول الجوال", box(info("الاسم", "جوال فلاش") + info("الإصدار", window.VER) + info("رقم الجهاز", me._id)) + box(row("rl", "🔄", "#0a84ff", "تحديث الصفحة")));
+    tap("rl", () => location.reload());
   }
   function calc() {
     open("الحاسبة", `<h1 id="n"></h1><div class="grid3 keys">${"C⌫÷×789-456+123=0.".split("").map(k => `<button class="${"÷×-+=".includes(k) ? "op" : ""}">${k}</button>`).join("")}</div>`);
@@ -588,6 +656,7 @@ function client() {
   const ready = async d => { await pc.setLocalDescription(d); await new Promise(ok => { if (pc.iceGatheringState === "complete") return ok(); pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && ok(); setTimeout(ok, 2500); }); return pc.localDescription; };
   const getMic = async () => { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {} try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); return true; } catch (e) { toast("المايك مقفل: من إعدادات Safari اسمح للمايك لهذا الموقع"); return false; } };
   async function call(u) {
+    if (pref("air", "0") === "1") return toast("✈️ وضع الطيران شغال");
     if (pc || busy || ringing) return; busy = true; cid = "";
     if (await getMic()) {
       peer = u._id; callUI(u.name, "جاري الاتصال...");
@@ -596,18 +665,20 @@ function client() {
     busy = false;
   }
   async function phoneApp() {
-    const a = await others();
-    open("الاتصالات", a.map(u => `<div class="card row" data-u="${u._id}"><b>${esc(u.name)}</b>📞</div>`).join("") + `<button class="wide" id="kp">لوحة الأرقام</button>`);
-    document.querySelectorAll("[data-u]").forEach((e, i) => e.onclick = () => call(a[i]));
+    const list = await others();
+    open("الاتصالات", `<input id="cq" placeholder="🔎 ابحث بالاسم"><div class="card row cl" id="sup"><b>🎧 إدارة الدعم الفني</b>📞</div>${list.map((u, i) => `<div class="card row cl" data-u="${i}"><b>${esc(u.name)}</b>📞</div>`).join("")}<button class="wide" id="kp">لوحة الأرقام</button>`);
+    $("#sup").onclick = support;
+    document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => call(list[e.dataset.u]));
+    $("#cq").oninput = e => document.querySelectorAll(".cl").forEach(el => el.style.display = el.textContent.includes(e.target.value.trim()) ? "" : "none");
     $("#kp").onclick = dial;
   }
   const poll = async () => {
     if (!me || polling) return; polling = true;
     try {
       const was = busy, c = await api("call");
-      if (c.in && !c.in.answer && !pc && !ringing) { ringing = true; peer = c.in.from; const offer = c.in.offer; callUI(c.in.name, "مكالمة واردة", true); $("#yes").onclick = async () => { try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } ringing = false; callUI(c.in.name, "جاري التوصيل..."); await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); } catch (e) { hang(true); } busy = false; }; }
+      if (c.in && !c.in.answer && !pc && !ringing && !ivr && pref("air", "0") !== "1") { ringing = true; peer = c.in.from; const offer = c.in.offer; callUI(c.in.name, "مكالمة واردة", true); $("#yes").onclick = async () => { try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } ringing = false; callUI(c.in.name, "جاري التوصيل..."); await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); } catch (e) { hang(true); } busy = false; }; }
       else if (c.out && c.out.answer && pc && !pc.remoteDescription) { await pc.setRemoteDescription(c.out.answer); $("#cs").textContent = "جاري التوصيل..."; }
-      else if ((pc || ringing) && !was && !busy && !c.in && !c.out) hang();
+      else if (!ivr && (pc || ringing) && !was && !busy && !c.in && !c.out) hang();
       if (ringing) beep(880, .6);
     } catch (e) {}
     polling = false;
@@ -619,7 +690,7 @@ function client() {
     if (e.t === "sync") return sync();
     if (e.t === "money") return notify("🏛️ بنك فلاش", e.text, bank);
     if (cur && cur.ch === e.ch && $("#lock").className === "off") return cur.load().catch(() => {});
-    if (e.name) { const locked = $("#lock").className !== "off"; notify("💬 " + e.name, locked ? "رسالة جديدة" : e.text, () => feed(e.name, e.ch, true)); }
+    if (e.name && pref("msgn", "1") === "1") { const locked = $("#lock").className !== "off"; notify("💬 " + e.name, locked ? "رسالة جديدة" : e.text, () => feed(e.name, e.ch, true)); }
   };
   // ===== السحب: من اليسار لوحة التحكم، من النص واليمين الإشعارات =====
   const pane = document.createElement("div"); pane.id = "pane"; $("#phone").appendChild(pane);
@@ -634,7 +705,7 @@ function client() {
   function control() {
     const muted = pref("mute", "0") === "1";
     const tile = (id, ic, t, on) => `<button id="${id}" class="${on ? "on" : ""}"><i>${ic}</i>${t}</button>`;
-    pane.innerHTML = `<h2>لوحة التحكم</h2><div class="cc">${tile("cm", muted ? "🔕" : "🔔", muted ? "صامت" : "الصوت شغال", muted)}${tile("cl", "🔒", "قفل")}${tile("cp", player.paused ? "▶️" : "⏸️", "الموسيقى", !player.paused)}${tile("cc1", "📷", "الكاميرا")}${tile("cc2", "🧮", "الحاسبة")}${tile("cc3", "⚙️", "الإعدادات")}</div><label>☀️ السطوع<input type="range" id="br" min="35" max="100" value="${pref("bri", "100")}"></label><label>🔊 الصوت<input type="range" id="vl" min="0" max="100" value="${vol * 100}"></label><button id="px">إغلاق</button>`;
+    pane.innerHTML = `<h2>لوحة التحكم</h2><div class="cc">${tile("cm", muted ? "🔕" : "🔔", muted ? "صامت" : "الصوت شغال", muted)}${tile("cl", "🔒", "قفل")}${tile("cp", player.paused ? "▶️" : "⏸️", "الأصوات", !player.paused)}${tile("cc1", "📷", "الكاميرا")}${tile("cc2", "🧮", "الحاسبة")}${tile("cc3", "⚙️", "الإعدادات")}</div><label>☀️ السطوع<input type="range" id="br" min="35" max="100" value="${pref("bri", "100")}"></label><label>🔊 الصوت<input type="range" id="vl" min="0" max="100" value="${vol * 100}"></label><button id="px">إغلاق</button>`;
     pane.className = "on";
     $("#cm").onclick = () => { localStorage.setItem("p_mute", muted ? "0" : "1"); player.muted = !muted; control(); };
     $("#cl").onclick = () => { hide(); close(); lock(); };
@@ -674,7 +745,7 @@ function client() {
     "المسجل": "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3", "الحاسبة": "M5 3h14v18H5zM8 7h8M8 12h.1M12 12h.1M16 12h.1M8 16h.1M12 16h.1M16 16h.1", "الملاحظات": "M5 3h14v18H5zM8 8h8M8 12h8M8 16h5", "الإيقاف": "M12 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 10v4l3 2M9 2h6",
     "الهاتف": "M5 3h4l2 5-3 2a12 12 0 0 0 6 6l2-3 5 2v4C10 21 3 12 5 3z", "الرسائل": "M3 5h18v12H9l-5 4v-4H3z", "الهوية": "M3 5h18v14H3zM8 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM14 10h5M14 14h5", "البنك": "M3 9l9-6 9 6zM5 11v7M10 11v7M14 11v7M19 11v7M3 21h18", "المسؤولين": "M12 2l8 3v6c0 6-4 9-8 11-4-2-8-5-8-11V5z",
   };
-  G["يوتيوب"] = "M3 6h18v12H3zM10 9l5 3-5 3z"; G["الموسيقى"] = "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0";
+  G["يوتيوب"] = "M3 6h18v12H3zM10 9l5 3-5 3z"; G["الأصوات"] = "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0";
   const player = new Audio(); let songs = [], now = -1;
   const playSong = i => { if (!songs.length) return; now = (i + songs.length) % songs.length; player.src = "/song/" + songs[now]._id; player.play().catch(() => {}); paintSongs(); };
   player.onended = () => playSong(now + 1);
@@ -686,7 +757,7 @@ function client() {
     $("#np").textContent = now < 0 ? "اختر أغنية" : songs[now].name;
   }
   async function music() {
-    open("الموسيقى", `<div class="hero">🎵<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><div id="sl"></div>`);
+    open("الأصوات", `<div class="hero">🎵<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><div id="sl"></div>`);
     const playing = now >= 0 && songs[now] && songs[now]._id;
     songs = await api("songs"); now = songs.findIndex(x => x._id === playing);
     $("#pv").onclick = () => playSong(now - 1); $("#nx").onclick = () => playSong(now + 1);
@@ -705,6 +776,46 @@ function client() {
       document.querySelectorAll("[data-y]").forEach(e => e.onclick = () => { play(e.dataset.y); $("#body").scrollTop = 0; });
     };
     $("#yq").onkeydown = e => { if (e.key === "Enter") $("#yg").click(); };
+  }
+  G["شريحة MOI"] = "M6 3h9l4 4v14H6zM9 11h7v7H9zM12.5 11v7M9 14.5h7";
+  const QURAN = window.QURAN;
+  function paintSim() { const el = $("#carrier"); if (el && me) el.textContent = me.sim > Date.now() ? "⚡ MOI 5G" : "لا توجد شريحة"; }
+  setInterval(paintSim, 2000);
+  async function simApp() {
+    open("شريحة MOI", `<div id="sim-b"><p class="dim">جاري التحميل...</p></div>`);
+    const d = await api("sim"), active = d.until > Date.now(); me.sim = d.until; paintSim();
+    const days = active ? Math.ceil((d.until - Date.now()) / 86400000) : 0, date = t => new Date(t).toLocaleDateString("ar-SA-u-ca-gregory", { year: "numeric", month: "long", day: "numeric" });
+    const name = { 1: "شهر", 2: "شهرين", 3: "3 شهور", 6: "6 شهور", 12: "سنة كاملة" };
+    $("#sim-b").innerHTML = `<div class="simcard ${active ? "ok" : ""}"><small>وزارة الداخلية</small><h1>MOI</h1><div class="chipg"></div><b>${esc(me.name)}</b><small>${esc(me.civil)}</small></div><div class="simst">${active ? `<b>${days}</b> يوم باقي<br><small>تنتهي ${date(d.until)}</small>` : "<b>ما عندك باقة</b><br><small>اشترك عشان تقدر تتصل</small>"}</div><h3>باقات الاتصال</h3>${d.plans.map(p => `<button class="plan p${p.m}" data-p="${p.m}"><span><b>${name[p.m]}</b><small>اتصال غير محدود</small></span><em>${p.price} ريال</em></button>`).join("")}<p class="dim">الدفع من رصيدك في بنك فلاش. إذا جددت قبل الانتهاء تنضاف المدة على الباقي.</p>`;
+    document.querySelectorAll("[data-p]").forEach(b => b.onclick = async () => {
+      const p = d.plans.find(x => x.m === +b.dataset.p);
+      if (!await ask("تشترك " + name[p.m] + " بـ " + p.price + " ريال من بنك فلاش؟")) return;
+      b.disabled = true;
+      try { me.sim = (await api("sim", { m: p.m })).until; paintSim(); toast("تفعلت الشريحة ✅"); beep(1200, .2); simApp(); } catch (e) { b.disabled = false; }
+    });
+  }
+  // ===== إدارة الدعم الفني (رد آلي) =====
+  let ivr = null;
+  function support() {
+    if (pc || busy || ringing || ivr) return;
+    player.pause();
+    const a = ivr = new Audio("/ivr.mp3"); let n = 0;
+    peer = ""; callUI("إدارة الدعم الفني", "جاري الاتصال...");
+    const say = t => { if ($("#cs")) $("#cs").textContent = t; };
+    const stopIvr = () => { a.onended = a.onerror = null; a.pause(); ivr = null; hang(); };
+    a.onended = () => { if (++n < 3) { a.currentTime = 0; a.play(); } else say("للاستماع للقرآن اضغط 1 من لوحة الأرقام"); };
+    a.onerror = () => say("ملف الصوت ناقص");
+    a.play().then(() => say("متصل")).catch(() => say("اضغط لوحة الأرقام"));
+    $("#end").onclick = stopIvr; $("#cmsg").onclick = () => toast("الدعم الفني للاتصال فقط");
+    $("#cmute").onclick = e => { a.muted = !a.muted; e.currentTarget.classList.toggle("act", a.muted); };
+    $("#cpad").onclick = () => {
+      const d = $("#digits"); if (d.firstChild) return d.innerHTML = "";
+      d.innerHTML = "123456789*0#".split("").map(k => `<button>${k}</button>`).join("");
+      d.querySelectorAll("button").forEach(x => x.onclick = () => {
+        beep(700, .12); if (x.textContent !== "1") return;
+        d.innerHTML = ""; a.onended = null; a.loop = true; a.src = QURAN; a.play().then(() => say("سورة البقرة • ياسر الدوسري")).catch(() => say("تعذر تشغيل القرآن"));
+      });
+    };
   }
   const icon = a => `<i style="--c:${a[2]}"><svg viewBox="0 0 24 24"><path d="${G[a[0]]}"/></svg></i>`;
   let cfg = { sold: [], locked: [] };
@@ -754,8 +865,8 @@ function client() {
       clearInterval(t); delete loading[n]; save("apps", [...new Set([...got(), n])]); home(); beep(1200, .15);
     }, 70);
   }
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الموسيقى", "", "#fc3c5c", music]];
-  const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", jahez], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["شريحة MOI", "", "#0f7a4a", simApp]];
+  const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
   const got = () => JSON.parse(pref("apps", "[]"));
   async function store() {
@@ -770,7 +881,7 @@ function client() {
   async function admin() {
     if (!me.admin) return toast("لكبار المسؤولين فقط");
     const A = (act, id, v) => api("admin", { act, id, v }), time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory", { hour12: true });
-    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"],["music","🎵","الموسيقى"]];
+    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"],["music","🎵","الأصوات"]];
     const LOG = { sold: "سولد اوت", locked: "قفل تطبيق", bal: "تعديل رصيد", ban: "إيقاف عضو", del: "حذف منشور", alarm: "إنذار", maint: "صيانة", noreg: "التسجيل", notice: "إشعار", gift: "منحة للكل", sgift: "منحة قطاع", wipe: "مسح قناة", deluser: "حذف عضو", setpin: "تعيين رمز", civil: "تغيير رقم" };
     const btn = (label, a, id, v, cls) => `<button class="${cls || ""}" data-a="${a}" data-id="${esc(id || "")}" data-v="${v || ""}">${label}</button>`;
     const ask_ = (label, k, id, cls) => `<button class="${cls || ""}" data-do="${k}" data-id="${esc(id || "")}">${label}</button>`;
@@ -1061,11 +1172,15 @@ html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callou
 
 .app{position:relative;-webkit-touch-callout:none}.app.dl i{filter:brightness(.45)}.app.dl:after{content:"";position:absolute;top:12px;left:50%;width:36px;height:36px;margin-left:-18px;border-radius:50%;border:2px solid #fff;background:conic-gradient(#fff var(--p),transparent 0);pointer-events:none}
 #am{position:absolute;inset:0;z-index:24;background:#000b;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);display:grid;place-items:center;direction:rtl}#am>div{width:250px;text-align:center}#am button{display:block;width:100%;margin:0;border-radius:0;background:#2a3042;color:#fff;text-align:right;padding:13px 16px;border-bottom:1px solid #ffffff1c}#am button[data-m=open]{border-radius:14px 14px 0 0;margin-top:10px}#am button[data-m=del]{color:#ff453a;border-radius:0 0 14px 14px}
+
+#win[data-app="الإعدادات"] #body{zoom:var(--fs,1);direction:rtl}#win:not([data-app="الإعدادات"]) #body{zoom:var(--fs,1)}.sg{background:#1c1c1e;border-radius:14px;overflow:hidden;margin-bottom:18px}.sr{display:flex;align-items:center;gap:12px;width:100%;margin:0;padding:12px 14px;border-radius:0;background:none;color:#fff;text-align:right;border-bottom:1px solid #ffffff14;font-weight:400}.sr span{flex:1}.sr small{color:#8e8e93}.sr small.red{color:#ff453a}.sr em{font-style:normal;color:#636366}.sr>i{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;font-style:normal}.sr>i.av{width:56px;height:56px;border-radius:50%;background:#555;font-size:26px}.sr u{width:50px;height:30px;border-radius:20px;background:#39393d;position:relative}.sr u:after{content:"";position:absolute;top:2px;right:2px;width:26px;height:26px;border-radius:50%;background:#fff;transition:.2s}.sr u.on{background:#34c759}.sr u.on:after{right:22px}#bk{background:none;color:#0a84ff;padding:4px 0}.sl{display:block;padding:12px 14px}.sl input{display:block;width:100%;margin-top:8px}.walls{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:18px}.walls button{aspect-ratio:9/16;border-radius:16px;border:1px solid #ffffff33;color:#fff}
+
+.simcard{position:relative;border-radius:24px;padding:22px;min-height:180px;background:linear-gradient(135deg,#1f2937,#4b5563);box-shadow:0 18px 40px #000a;overflow:hidden;direction:rtl}.simcard.ok{background:linear-gradient(135deg,#043d26,#0f7a4a 55%,#c9a227)}.simcard h1{font-size:54px;letter-spacing:6px}.simcard small,.simcard b{display:block}.chipg{position:absolute;left:22px;top:60px;width:58px;height:46px;border-radius:10px;background:linear-gradient(135deg,#f8e29a,#a9781c);box-shadow:inset 0 0 0 3px #0003}.simcard:after{content:"";position:absolute;inset:-60% 40% auto -40%;height:200%;transform:rotate(25deg);background:linear-gradient(90deg,transparent,#fff3,transparent);animation:shine 3.5s infinite}@keyframes shine{to{left:140%}}.simst{text-align:center;margin:18px 0}.simst b{font-size:34px;color:#e8b84a}.plan{display:flex;justify-content:space-between;align-items:center;width:100%;margin:10px 0;padding:18px;border-radius:20px;border:1px solid #e8b84a55;background:linear-gradient(135deg,#0d2a1e,#0b1220);color:#fff;text-align:right}.plan b{display:block;font-size:20px}.plan small{color:#9ca3af}.plan em{font-style:normal;background:#e8b84a;color:#111;border-radius:30px;padding:8px 14px;font-weight:800}.plan.p12{border-color:#e8b84a;box-shadow:0 0 20px #e8b84a55}
 </style></head><body><div id="phone">
-<header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
+<header><span id="clock"></span><span id="carrier">لا توجد شريحة</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
 <div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="upd"><div class="spin"></div><h2>تحديث جاري للجوال</h2><p>ثواني ويرجع لك كل شي</p><div class="pbar"><i></i></div></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
-<script>window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
+<script>window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.QURAN=${JSON.stringify(process.env.QURAN_URL || "https://server11.mp3quran.net/yasser/002.mp3")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(initPush).then(startKids).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
   .catch(e => { console.error("❌ المونقو:", e.message); process.exit(1); });
