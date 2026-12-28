@@ -669,7 +669,7 @@ function client() {
     $("#phone").insertAdjacentHTML("beforeend", `<div id="inc"><i>${esc(c.name[0])}</i><p><b>${esc(c.name)}</b><small>${c.support ? "اتصال على الدعم الفني" : "مكالمة واردة"}</small></p><button id="ino">✕</button><button id="iyes">✓</button></div>`);
     $("#ino").onclick = () => hang(true);
   };
-  const hang = tell => { const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
+  const hang = tell => { stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
   const callUI = (name, state, answer) => {
     const c = $("#call"), btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
     c.innerHTML = `<div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p><small>🔴 المكالمة مسجلة ومتاحة للإدارة</small></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
@@ -721,7 +721,8 @@ function client() {
     try {
       const was = busy, c = await api("call");
       if (c.in && !c.in.answer && !pc && !ringing && !ivr && pref("air", "0") !== "1") { ringing = true; peer = c.in.from; const offer = c.in.offer; incoming(c.in); $("#adm").className = ""; $("#iyes").onclick = async () => { $("#inc").remove(); try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } ringing = false; callUI(c.in.name, "جاري التوصيل..."); await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); } catch (e) { hang(true); } busy = false; }; }
-      else if (c.out && c.out.answer && pc && !pc.remoteDescription) { await pc.setRemoteDescription(c.out.answer); $("#cs").textContent = "جاري التوصيل..."; }
+      else if (c.out && c.out.answer && pc && !pc.remoteDescription) { stopHold(); await pc.setRemoteDescription(c.out.answer); $("#cs").textContent = "جاري التوصيل..."; }
+      else if (ivr && pc && cid && !was && !busy && !c.out) { pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; cid = ""; say("ما أحد رد للحين"); }
       else if (!ivr && (pc || ringing) && !was && !busy && !c.in && !c.out) hang();
       if (ringing) beep(880, .6);
     } catch (e) {}
@@ -838,31 +839,44 @@ function client() {
       try { me.sim = (await api("sim", { m: p.m })).until; paintSim(); toast("تفعلت الشريحة ✅"); beep(1200, .2); simApp(); } catch (e) { b.disabled = false; }
     });
   }
-  // ===== إدارة الدعم الفني (رد آلي) =====
-  let ivr = null;
+  // ===== إدارة الدعم الفني (رد آلي + انتظار) =====
+  let ivr = null, ivrTimer = null;
+  const stopHold = () => { clearTimeout(ivrTimer); if (!ivr) return; ivr.onended = ivr.onerror = null; ivr.pause(); ivr = null; const q = $("#quran"); if (q) q.remove(); };
+  const say = t => { if ($("#cs")) $("#cs").textContent = t; };
   function support() {
     if (pc || busy || ringing || ivr) return;
+    if (pref("air", "0") === "1") return toast("✈️ وضع الطيران شغال");
     player.pause();
-    const a = ivr = new Audio("/ph/ivr.mp3?v=" + window.VER); let retried = false;
-    peer = ""; callUI("إدارة الدعم الفني", "جاري الاتصال...");
-    const say = t => { if ($("#cs")) $("#cs").textContent = t; };
-    const stopIvr = () => { a.onended = a.onerror = null; a.pause(); ivr = null; hang(); };
-    const dialTeam = () => { if (ivr !== a) return; stopIvr(); call({ _id: "support", name: "إدارة الدعم الفني" }); };
-    a.onended = dialTeam;
-    a.onerror = async () => {
-      if (retried) return dialTeam(); retried = true;
-      try { const res = await fetch("/ph/ivr.mp3?t=" + Date.now()); if (!res.ok || !/audio/.test(res.headers.get("content-type"))) return say("السيرفر ما رجّع الصوت (" + res.status + ")"); const b = await res.blob(); if (ivr !== a) return; a.src = URL.createObjectURL(b); await a.play(); say("متصل"); }
-      catch (e) { say("اضغط لوحة الأرقام ثم أعد الاتصال"); }
+    const a = ivr = new Audio("/ph/ivr.mp3?v=" + window.VER); let plays = 0, quran = false;
+    peer = "support"; cid = ""; callUI("إدارة الدعم الفني", "جاري الاتصال...");
+    const dialTeam = async () => {
+      busy = true;
+      try {
+        if (await getMic() && ivr === a) { await makePeer(); const offer = await ready(await pc.createOffer()); if (ivr === a) cid = (await api("call", { to: "support", offer })).id; if (ivr === a) say("يرن على الإدارة..."); }
+      } catch (e) { if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; say("الإدارة مو متاحة الحين"); }
+      if (ivr !== a && !cid) { if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; }
+      busy = false;
     };
-    a.play().then(() => say("متصل")).catch(e => { if (e.name === "NotAllowedError") dialTeam(); });
-    $("#end").onclick = stopIvr; $("#cmsg").onclick = () => toast("الدعم الفني للاتصال فقط");
-    $("#cmute").onclick = e => { a.muted = !a.muted; e.currentTarget.classList.toggle("act", a.muted); };
+    const card = () => {
+      if (quran || $("#quran")) return;
+      $("#digits").insertAdjacentHTML("beforebegin", `<div id="quran"><i>📖</i><div><b>تبي تسمع قرآن كريم؟</b><small>اضغط <em>1</em> من لوحة المفاتيح وأنت تنتظر</small></div></div>`);
+    };
+    const play = () => { if (ivr !== a || quran) return; if (plays > 0) card(); a.currentTime = 0; a.play().catch(() => {}); };
+    const ended = () => { if (ivr !== a) return; if (++plays === 1) dialTeam(); ivrTimer = setTimeout(play, 3000); };
+    a.onended = ended;
+    a.onerror = () => { say("تعذر تشغيل الصوت"); ended(); };
+    a.play().catch(e => { if (e.name === "NotAllowedError") ended(); });
+    $("#end").onclick = () => { const ringingNow = !!pc; stopHold(); hang(ringingNow); };
+    $("#cmsg").onclick = () => toast("الدعم الفني للاتصال فقط");
+    $("#cmute").onclick = e => { const b = e.currentTarget, off = !b.classList.contains("act"); b.classList.toggle("act", off); if (mic) mic.getAudioTracks()[0].enabled = !off; a.muted = off; };
     $("#cpad").onclick = () => {
       const d = $("#digits"); if (d.firstChild) return d.innerHTML = "";
       d.innerHTML = "123456789*0#".split("").map(k => `<button>${k}</button>`).join("");
       d.querySelectorAll("button").forEach(x => x.onclick = () => {
         beep(700, .12); if (x.textContent !== "1") return;
-        d.innerHTML = ""; a.onended = null; a.onerror = () => say("تعذر تشغيل القرآن"); a.loop = true; a.src = QURAN; a.play().then(() => say("سورة البقرة • ياسر الدوسري")).catch(() => say("تعذر تشغيل القرآن"));
+        quran = true; clearTimeout(ivrTimer); d.innerHTML = ""; const q = $("#quran"); if (q) q.remove();
+        a.onended = null; a.onerror = () => say("تعذر تشغيل القرآن"); a.loop = true; a.src = QURAN; a.play().then(() => say("سورة البقرة • ياسر الدوسري")).catch(() => say("تعذر تشغيل القرآن"));
+        if (plays === 0) dialTeam();
       });
     };
   }
@@ -1238,6 +1252,8 @@ html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callou
 #inc p{flex:1;min-width:0;margin:0}#inc b,#inc small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#inc b{font-size:17px}#inc small{font-size:12px;color:#aaa}
 #phone #inc button{flex:none;width:48px!important;height:48px!important;margin:0!important;padding:0!important;border:0;border-radius:50%!important;color:#fff;font-size:22px;display:grid;place-items:center}
 #phone #inc #ino{background:#ff3b30!important}#phone #inc #iyes{background:#30c759!important}
+#quran{display:flex;direction:rtl;align-items:center;gap:14px;width:100%;max-width:340px;box-sizing:border-box;margin:0 auto;padding:16px 18px;border-radius:24px;text-align:right;color:#fff;background:linear-gradient(135deg,#053b2a,#0f6b4a);border:1px solid #e8b84a;box-shadow:0 14px 34px #0009;animation:drop .4s}
+#quran i{font-style:normal;font-size:34px}#quran b{display:block;font-size:17px;color:#f5d27a}#quran small{display:block;margin-top:4px;font-size:13px;color:#fff}#quran em{display:inline-grid;place-items:center;width:26px;height:26px;margin:0 3px;border-radius:50%;background:#e8b84a;color:#111;font-style:normal;font-weight:800}
 </style></head><body><div id="phone">
 <header><span id="clock"></span><span id="carrier">لا توجد شريحة</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
