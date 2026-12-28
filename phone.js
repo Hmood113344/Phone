@@ -222,7 +222,7 @@ const cyLive = () => [...calls].filter(([, c]) => c.answer).map(([to, c]) => ({ 
 
 app.get("/api/cy/me", auth, wrap(async (q, r) => {
   const me = await cyRole(q);
-  r.json({ ...me, alerts: await col("cyalerts").find({ sentAt: { $gt: Date.now() - 600000 }, $or: [{ to: { $size: 0 } }, { to: q.me._id }] }).toArray() });
+  r.json({ ...me, alerts: await col("cyalerts").find({ sentAt: { $gt: Date.now() - 600000 }, to: q.me._id }).toArray() });
 }));
 app.get("/api/cy/data", auth, wrap(async (q, r) => {
   const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
@@ -268,6 +268,7 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
   }
   if (b.act === "alert") {
     const ar = t(b.text), to = [].concat(b.to || []).map(String).slice(0, 20); if (!ar) return no("اكتب نص الإنذار");
+    if (!to.length) return no("حدد أشخاص، ممنوع للكل");
     await col("cyalerts").insertOne({ _id: String(now), ar, en: await cyEnglish(ar), to, by: q.me.name, at: now, ok: {}, sentAt: null }); await log("طلب إنذار: " + ar);
   }
   if (b.act === "approve") {
@@ -276,8 +277,7 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
     const done = await col("cyalerts").updateOne({ _id: b.id, sentAt: null, "ok.c": { $exists: true } }, { $set: { sentAt: now } });
     if (done.modifiedCount) {
       const a = await col("cyalerts").findOne({ _id: b.id });
-      const ids = a.to.length ? a.to : (await col("users").find({}, { projection: { _id: 1 } }).toArray()).map(u => u._id);
-      ids.forEach(id => realPush(id, "⚠️ إنذار طارئ - الأمن السيبراني", a.ar + "\n" + a.en).catch(() => {}));
+      a.to.forEach(id => realPush(id, "⚠️ الرسائل التحذيرية السيبرانية", a.ar + "\n" + a.en).catch(() => {}));
     }
   }
   ok();
@@ -1494,7 +1494,7 @@ function client() {
     document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { cyTab = b.dataset.t; cyDraw(); });
     const form = async (title, fields, ok, make) => { const v = await cySheet(title, fields, ok); if (v) await cyRun(make(v)); };
     if (cyTab === "إنذار") {
-      cyCard("إنذار طارئ يوصل للجوالات بعد قبول القائد", [["🚨 إنذار للكل", () => form("🚨 إنذار للكل", [["text", "الرسالة التحذيرية", "area"]], "طلب الإرسال", v => ({ act: "alert", text: v.text, to: [] }))], ["👤 لأشخاص", () => form("👤 إنذار لأشخاص", [["text", "الرسالة التحذيرية", "area"], ["to", "المستهدفين (لين 20)", "people", d.users]], "طلب الإرسال", v => ({ act: "alert", text: v.text, to: v.to }))]]);
+      cyCard("الإنذار يوصل لأشخاص محددين فقط (لين 20) بعد قبول القائد", [["🚨 إنذار جديد", () => form("🚨 إنذار جديد", [["text", "الرسالة التحذيرية", "area"], ["to", "المستهدفين", "people", d.users]], "طلب الإرسال", v => ({ act: "alert", text: v.text, to: v.to }))]]);
       d.pending.forEach(a => cyCard(`⏳ <b>بانتظار القائد</b>\n${esc(a.ar)}\n${esc(a.en || "(تعذرت الترجمة)")}`, d.me.lead === "c" ? [["✅ قبول وإرسال", () => cyRun({ act: "approve", id: a._id })]] : []));
     }
     if (cyTab === "الرصد") d.flags.forEach(f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`));
@@ -1523,15 +1523,26 @@ function client() {
     }
     if (cyTab === "اللوق") d.log.forEach(x => cyCard(`<b>${esc(x.by)}</b>\n${esc(x.what)} ${esc(name(x.target))}\n<small>${when(x.at)}</small>`));
   }
-  // صوت رسالة نصية
-  const cyWav = (() => { const n = 4000, b = new Uint8Array(44 + n), v = new DataView(b.buffer), s = (o, t) => [...t].forEach((c, i) => b[o + i] = c.charCodeAt(0)); s(0, "RIFF"); v.setUint32(4, 36 + n, true); s(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); s(36, "data"); v.setUint32(40, n, true); for (let i = 0; i < n; i++) b[44 + i] = 128 + 90 * Math.sin(2 * Math.PI * (i < 1600 ? 1318 : 1046) * i / 8000) * (i % 1600 < 1400 ? 1 - (i % 1600) / 1600 : 0); return new Audio(URL.createObjectURL(new Blob([b], { type: "audio/wav" }))); })();
+  // نغمة رسالة ثلاثية
+  const cyWav = (() => { const R = 16000, n = R, b = new Uint8Array(44 + n), v = new DataView(b.buffer), s = (o, t) => [...t].forEach((c, i) => b[o + i] = c.charCodeAt(0)); s(0, "RIFF"); v.setUint32(4, 36 + n, true); s(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, R, true); v.setUint32(28, R, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); s(36, "data"); v.setUint32(40, n, true); for (let i = 0; i < n; i++) { let y = 0; [1047, 1319, 1568].forEach((f, k) => { const t = i / R - k * .13; if (t >= 0) y += Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 7) * Math.min(1, t * 300); }); b[44 + i] = 128 + 60 * Math.max(-2, Math.min(2, y)); } return new Audio(URL.createObjectURL(new Blob([b], { type: "audio/wav" }))); })();
   document.addEventListener("click", () => { cyWav.muted = true; cyWav.play().then(() => { cyWav.pause(); cyWav.currentTime = 0; cyWav.muted = false; }).catch(() => cyWav.muted = false); }, { once: true });
   function cyBanner(a) {
-    const b = document.createElement("div");
-    b.style.cssText = "position:fixed;z-index:99999;left:8px;right:8px;top:calc(env(safe-area-inset-top,0px) + 8px);background:rgba(245,245,247,.97);color:#000;border-radius:22px;padding:14px 16px;box-shadow:0 10px 34px #0006;max-height:70vh;overflow:auto;direction:rtl;white-space:pre-wrap";
-    b.innerHTML = `<b>⚠️ إنذار طارئ</b><br><small style="color:#666">الأمن السيبراني · NORV</small><div>${esc(a.ar)}</div><div dir="ltr" style="border-top:1px solid #0002;margin-top:8px;padding-top:8px">${esc(a.en || "")}</div><button style="width:100%;margin-top:10px;border:0;border-radius:12px;padding:10px">حسناً</button>`;
-    b.querySelector("button").onclick = () => b.remove();
-    document.body.appendChild(b); cyWav.play().catch(() => {}); if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    // يطلعه من الكتابة ومن اللعبة
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if (document.querySelector("#win.on canvas.game")) { close(); $("#body").innerHTML = ""; }
+    const o = document.createElement("div"), mins = Math.floor((Date.now() - a.sentAt) / 60000);
+    o.style.cssText = "position:fixed;inset:0;z-index:99999;background:#000c;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);padding:calc(env(safe-area-inset-top,0px) + 8px) 8px 8px;overflow:auto";
+    o.innerHTML = `<div style="position:relative;max-width:520px;margin:auto;background:rgba(32,54,62,.94);color:#fff;border:1px solid #ffffff40;border-radius:26px;padding:14px 16px;box-shadow:0 14px 40px #000a;font:15px/1.6 -apple-system,sans-serif">
+      <div dir="rtl" style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:16px">الرسائل التحذيرية السيبرانية</b><small style="color:#ffffff80;white-space:nowrap">${mins < 1 ? "الآن" : "منذ " + mins + " د"} · NORV</small></div>
+      <div dir="rtl" style="white-space:pre-wrap;padding-left:50px">${esc(a.ar)}</div>
+      <div dir="ltr" style="white-space:pre-wrap;text-align:left;margin-top:18px;padding-right:50px">${esc(a.en || "")}</div>
+      <svg viewBox="0 0 48 44" width="40" style="position:absolute;right:14px;top:50%"><path d="M24 3 46 41H2z" fill="#ffd60a" stroke="#ffd60a" stroke-width="4" stroke-linejoin="round"/><path d="M24 16v12M24 35v.5" stroke="#000" stroke-width="5" stroke-linecap="round"/></svg></div>`;
+    const at = Date.now(); o.onclick = () => { if (Date.now() - at > 800) o.remove(); };
+    document.documentElement.appendChild(o);
+    o.firstElementChild.animate([{ transform: "translateY(-120%)" }, { transform: "translateY(0)" }], { duration: 420, easing: "cubic-bezier(.2,.9,.3,1.15)" });
+    // هزة خفيفة للشاشة
+    document.body.animate([0, -6, 6, -5, 5, -3, 3, 0].map(x => ({ transform: `translateX(${x}px)` })), { duration: 500, iterations: 2 });
+    cyWav.currentTime = 0; cyWav.play().catch(() => {}); if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   }
   setInterval(async () => {
     if (!me) return;
