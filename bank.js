@@ -1638,6 +1638,17 @@ app.use(session({
 app.use(passport.initialize());  // ← أضف هذا
 app.use(passport.session());     // ← وهذا
 app.use(express.json({ limit: '8mb' }));
+// خصم باقات شريحة MOI (من الجوال فقط، بالمفتاح المشترك)
+app.post('/api/internal/sim-charge', ensureInternalFlash, async (req, res) => {
+    try {
+        const discord = String((req.body || {}).discord || ''), amount = Math.floor(Number((req.body || {}).amount));
+        if (!discord || !(amount > 0 && amount <= 1000)) return res.json({ success: false, msg: 'طلب غير صحيح' });
+        const acc = await Account.findOneAndUpdate({ discord, isFrozen: { $ne: true }, balance: { $gte: amount } }, { $inc: { balance: -amount } }, { new: true });
+        if (!acc) return res.json({ success: false, msg: (await Account.exists({ discord })) ? 'رصيدك ما يكفي أو حسابك مجمد' : 'ما عندك حساب في بنك فلاش' });
+        await Transaction.create({ fromDiscord: discord, fromAccount: acc.accountNumber, amount, type: 'withdraw', note: String(req.body.note || 'شريحة MOI').slice(0, 80) }).catch(e => console.error('❌ sim tx:', e.message));
+        res.json({ success: true });
+    } catch (e) { console.error('❌ sim charge:', e.message); res.status(500).json({ success: false, msg: 'تعذر الخصم' }); }
+});
 app.use(express.urlencoded({ extended: true }));
 
 
