@@ -217,7 +217,21 @@ app.post(["/api/ch/:ch", "/api/call", "/api/transfer"], auth, wrap2(async (q, r,
   if (q.path === "/api/transfer" && Number(q.body.amount) >= 10000) cyFlag(q.me.name, "حوالة مشبوهة", q.body.amount + " إلى " + q.body.civil);
   next();
 }));
-const cyEnglish = async ar => { try { const j = await (await fetch("https://api.mymemory.translated.net/get?langpair=ar|en&q=" + encodeURIComponent(ar), { signal: AbortSignal.timeout(6000) })).json(); return j.responseStatus == 200 ? j.responseData.translatedText : ""; } catch (e) { return ""; } };
+const CY_EN_DEFAULT = "Cyber Security alert. Please read the Arabic message above.";
+const CY_READY = [
+  ["تحذير أول", "تم رصد مخالفة صادرة من حسابك تخالف أنظمة الأمن السيبراني.\nهذا تحذير رسمي لك، ويجب التوقف عن هذا التصرف فوراً.\nتم تسجيل الواقعة في سجلك لدى الأمن السيبراني.\nوفي حال تكرارها ستتم محاسبتك.", "A violation of Cyber Security regulations has been detected on your account.\nThis is an official warning, and you must stop this behavior immediately.\nThe incident has been recorded in your Cyber Security file.\nIf it is repeated, you will be held accountable."],
+  ["تحذير نهائي", "تم رصد تكرار المخالفة من حسابك رغم تحذيرك مسبقاً.\nهذا هو التحذير الأخير لك من الأمن السيبراني.\nسيتم رفع ملفك للقيادة واتخاذ الإجراء بحقك.\nأي تكرار بعد هذه الرسالة يعرض حسابك للتجميد.", "Your account has repeated the violation despite a previous warning.\nThis is your final warning from Cyber Security.\nYour file will be sent to leadership and action will be taken against you.\nAny repeat after this message may get your account frozen."],
+  ["ألفاظ مسيئة", "تم رصد ألفاظ مسيئة صادرة من حسابك تجاه الآخرين.\nهذا التصرف مخالف للأنظمة ولا يمكن التهاون فيه.\nالتزم بالأدب والاحترام في جميع رسائلك ومكالماتك.\nوفي حال تكرارها سيتم محاسبتك وفق الإجراءات المتبعة.", "Offensive language toward others has been detected from your account.\nThis behavior is against the regulations and will not be tolerated.\nBe polite and respectful in all your messages and calls.\nIf it is repeated, you will be held accountable under the applicable procedures."],
+  ["اشتباه احتيال أو حوالة", "تم رصد نشاط مشبوه على حسابك يتعلق بتعاملات مالية.\nالحالة الآن قيد المتابعة والتحقيق لدى الأمن السيبراني.\nيجب عليك مراجعة القطاع وتوضيح ما حدث في أقرب وقت.\nتجاهل هذه الرسالة قد يؤدي إلى تجميد حسابك.", "Suspicious financial activity has been detected on your account.\nThe case is now being monitored and investigated by Cyber Security.\nYou must visit the sector and explain what happened as soon as possible.\nIgnoring this message may lead to your account being frozen."]
+];
+const cyEnglish = async ar => {
+  const ready = CY_READY.find(x => x[1] === ar.replace(/\r/g, ""));
+  if (ready) return ready[2];
+  const get = async u => (await fetch(u, { signal: AbortSignal.timeout(6000) })).json();
+  try { const j = await get("https://translate.googleapis.com/translate_a/single?client=gtx&sl=ar&tl=en&dt=t&q=" + encodeURIComponent(ar)); const en = j[0].map(x => x[0]).join(""); if (en) return en; } catch (e) {}
+  try { const j = await get("https://api.mymemory.translated.net/get?langpair=ar|en&q=" + encodeURIComponent(ar)); if (j.responseStatus == 200 && j.responseData.translatedText) return j.responseData.translatedText; } catch (e) {}
+  return CY_EN_DEFAULT;
+};
 const cyLive = () => [...calls].filter(([, c]) => c.answer).map(([to, c]) => ({ cid: c.cid, ids: [c.from, to], name: c.name + " ↔ " + c.toName }));
 
 app.get("/api/cy/me", auth, wrap(async (q, r) => {
@@ -228,7 +242,7 @@ app.get("/api/cy/data", auth, wrap(async (q, r) => {
   const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
   const all = (n, f = {}) => col(n).find(f).sort({ at: -1 }).limit(50).toArray();
   const users = await col("users").find({}, { projection: { name: 1, rank: 1, unit: 1, duty: 1 } }).toArray();
-  r.json({ me, users, calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
+  r.json({ me, users, ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
 }));
 app.get("/api/cy/user/:id", auth, wrap(async (q, r) => {
   if (!(await cyRole(q)).member) return r.status(403).json({ error: "ممنوع" });
@@ -267,7 +281,7 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
     realPush(b.id, "⚠️ الأمن السيبراني", (mins ? "تم تجميدك: " : "إنذار: ") + why).catch(() => {});
   }
   if (b.act === "alert") {
-    const ar = t(b.text), to = [].concat(b.to || []).map(String).slice(0, 20); if (!ar) return no("اكتب نص الإنذار");
+    const ar = t(b.text, 500), to = [].concat(b.to || []).map(String).slice(0, 20); if (!ar) return no("اكتب نص الإنذار");
     if (!to.length) return no("حدد أشخاص، ممنوع للكل");
     await col("cyalerts").insertOne({ _id: String(now), ar, en: await cyEnglish(ar), to, by: q.me.name, at: now, ok: {}, sentAt: null }); await log("طلب إنذار: " + ar);
   }
@@ -1461,8 +1475,9 @@ function client() {
   // فورم منبثق: text / area / select / people
   const cySheet = (title, fields, okText) => new Promise(done => {
     const m = document.createElement("div"); m.style.cssText = "position:fixed;inset:0;z-index:9000;background:#0f172a66;display:flex;align-items:flex-end;direction:rtl";
-    m.innerHTML = `<div style="width:100%;max-height:88vh;overflow:auto;background:#fff;color:#0f172a;border-radius:28px 28px 0 0;padding:18px 18px calc(env(safe-area-inset-bottom,0px) + 18px)"><h3 style="margin:0 0 6px;text-align:center">${title}</h3>${fields.map(([k, label, type, opts]) => `<label style="display:block;margin-top:12px;font-weight:700;font-size:14px">${label}${type === "area" ? `<textarea name="${k}" rows="3" style="${cyIn}"></textarea>` : type === "select" ? `<select name="${k}" style="${cyIn}">${opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join("")}</select>` : type === "people" ? `<input data-q placeholder="🔎 ابحث" style="${cyIn}"><div style="max-height:160px;overflow:auto">${opts.map(u => `<div data-row style="padding:9px 4px;border-bottom:1px solid #eef2f9;font-weight:400"><input type="checkbox" value="${u._id}"> ${esc(u.name)}</div>`).join("")}</div>` : `<input name="${k}" style="${cyIn}">`}</label>`).join("")}<button data-ok style="${cyGrad};width:100%;padding:15px;border-radius:16px;font-size:17px;font-weight:700;margin-top:16px">${okText}</button><button data-no style="width:100%;padding:12px;border:0;background:none;color:#64748b">إلغاء</button></div>`;
+    m.innerHTML = `<div style="width:100%;max-height:88vh;overflow:auto;background:#fff;color:#0f172a;border-radius:28px 28px 0 0;padding:18px 18px calc(env(safe-area-inset-bottom,0px) + 18px)"><h3 style="margin:0 0 6px;text-align:center">${title}</h3>${fields.map(([k, label, type, opts]) => `<label style="display:block;margin-top:12px;font-weight:700;font-size:14px">${label}${type === "ready" ? `<select data-ready style="${cyIn}"><option value="">✍️ أكتب بنفسي</option>${opts.map((o, i) => `<option value="${i}">${o[0]}</option>`).join("")}</select>` : type === "area" ? `<textarea name="${k}" rows="5" style="${cyIn}"></textarea>` : type === "select" ? `<select name="${k}" style="${cyIn}">${opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join("")}</select>` : type === "people" ? `<input data-q placeholder="🔎 ابحث" style="${cyIn}"><div style="max-height:160px;overflow:auto">${opts.map(u => `<div data-row style="padding:9px 4px;border-bottom:1px solid #eef2f9;font-weight:400"><input type="checkbox" value="${u._id}"> ${esc(u.name)}</div>`).join("")}</div>` : `<input name="${k}" style="${cyIn}">`}</label>`).join("")}<button data-ok style="${cyGrad};width:100%;padding:15px;border-radius:16px;font-size:17px;font-weight:700;margin-top:16px">${okText}</button><button data-no style="width:100%;padding:12px;border:0;background:none;color:#64748b">إلغاء</button></div>`;
     document.body.appendChild(m);
+    const pick = m.querySelector("[data-ready]"); if (pick) pick.onchange = () => { const r = fields.find(f => f[2] === "ready")[3][pick.value]; m.querySelector("[name=text]").value = r ? r[1] : ""; };
     const q = m.querySelector("[data-q]"); if (q) q.oninput = () => m.querySelectorAll("[data-row]").forEach(r => r.style.display = r.textContent.includes(q.value.trim()) ? "" : "none");
     m.querySelector("[data-no]").onclick = () => { m.remove(); done(null); };
     m.querySelector("[data-ok]").onclick = () => {
@@ -1494,8 +1509,8 @@ function client() {
     document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { cyTab = b.dataset.t; cyDraw(); });
     const form = async (title, fields, ok, make) => { const v = await cySheet(title, fields, ok); if (v) await cyRun(make(v)); };
     if (cyTab === "إنذار") {
-      cyCard("الإنذار يوصل لأشخاص محددين فقط (لين 20) بعد قبول القائد", [["🚨 إنذار جديد", () => form("🚨 إنذار جديد", [["text", "الرسالة التحذيرية", "area"], ["to", "المستهدفين", "people", d.users]], "طلب الإرسال", v => ({ act: "alert", text: v.text, to: v.to }))]]);
-      d.pending.forEach(a => cyCard(`⏳ <b>بانتظار القائد</b>\n${esc(a.ar)}\n${esc(a.en || "(تعذرت الترجمة)")}`, d.me.lead === "c" ? [["✅ قبول وإرسال", () => cyRun({ act: "approve", id: a._id })]] : []));
+      cyCard("الإنذار يوصل لأشخاص محددين فقط (لين 20) بعد قبول القائد", [["🚨 إنذار جديد", () => form("🚨 إنذار جديد", [["ready", "رسالة جاهزة", "ready", d.ready], ["text", "الرسالة التحذيرية", "area"], ["to", "المستهدفين", "people", d.users]], "طلب الإرسال", v => ({ act: "alert", text: v.text, to: v.to }))]]);
+      d.pending.forEach(a => cyCard(`⏳ <b>بانتظار القائد</b>\n${esc(a.ar)}\n${esc(a.en || "")}`, d.me.lead === "c" ? [["✅ قبول وإرسال", () => cyRun({ act: "approve", id: a._id })]] : []));
     }
     if (cyTab === "الرصد") d.flags.forEach(f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`));
     if (cyTab === "المكالمات") {
@@ -1532,11 +1547,15 @@ function client() {
     if (document.querySelector("#win.on canvas.game")) { close(); $("#body").innerHTML = ""; }
     const o = document.createElement("div"), mins = Math.floor((Date.now() - a.sentAt) / 60000);
     o.style.cssText = "position:fixed;inset:0;z-index:99999;background:#000c;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);padding:calc(env(safe-area-inset-top,0px) + 8px) 8px 8px;overflow:auto";
-    o.innerHTML = `<div style="position:relative;max-width:520px;margin:auto;background:rgba(32,54,62,.94);color:#fff;border:1px solid #ffffff40;border-radius:26px;padding:14px 16px;box-shadow:0 14px 40px #000a;font:15px/1.6 -apple-system,sans-serif">
+    o.innerHTML = `<div style="max-width:520px;margin:auto;background:rgba(32,54,62,.94);color:#fff;border:1px solid #ffffff40;border-radius:26px;padding:14px 16px;box-shadow:0 14px 40px #000a;font:15px/1.6 -apple-system,sans-serif">
       <div dir="rtl" style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:16px">الرسائل التحذيرية السيبرانية</b><small style="color:#ffffff80;white-space:nowrap">${mins < 1 ? "الآن" : "منذ " + mins + " د"} · NORV</small></div>
-      <div dir="rtl" style="white-space:pre-wrap;padding-left:50px">${esc(a.ar)}</div>
-      <div dir="ltr" style="white-space:pre-wrap;text-align:left;margin-top:18px;padding-right:50px">${esc(a.en || "")}</div>
-      <svg viewBox="0 0 48 44" width="40" style="position:absolute;right:14px;top:50%"><path d="M24 3 46 41H2z" fill="#ffd60a" stroke="#ffd60a" stroke-width="4" stroke-linejoin="round"/><path d="M24 16v12M24 35v.5" stroke="#000" stroke-width="5" stroke-linecap="round"/></svg></div>`;
+      <div style="display:flex;direction:ltr;align-items:center;gap:14px;margin-top:10px">
+        <div style="flex:1;min-width:0">
+          <div dir="rtl" style="white-space:pre-wrap;text-align:right">${esc(a.ar)}</div>
+          <div dir="ltr" style="white-space:pre-wrap;text-align:left;margin-top:16px">${esc(a.en || "Cyber Security alert. Please read the Arabic message above.")}</div>
+        </div>
+        <svg viewBox="0 0 48 44" width="40" style="flex:none;margin:12px 0"><path d="M24 3 46 41H2z" fill="#ffd60a" stroke="#ffd60a" stroke-width="4" stroke-linejoin="round"/><path d="M24 16v12M24 35v.5" stroke="#000" stroke-width="5" stroke-linecap="round"/></svg>
+      </div></div>`;
     const at = Date.now(); o.onclick = () => { if (Date.now() - at > 800) o.remove(); };
     document.documentElement.appendChild(o);
     o.firstElementChild.animate([{ transform: "translateY(-120%)" }, { transform: "translateY(0)" }], { duration: 420, easing: "cubic-bezier(.2,.9,.3,1.15)" });
