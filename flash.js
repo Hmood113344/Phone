@@ -25714,7 +25714,7 @@ var PWA_STEPS = {
     ]
 };
 function pwaNeeded() {
-    return !!(ME && !ME.blocked && flIsMobile() && !flStandalone());
+    return false; // التثبيت والإشعارات صارت في الجوال
 }
 function pwaGate() {
     if (!pwaNeeded()) { pwaClear(); return false; }
