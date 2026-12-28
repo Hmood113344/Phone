@@ -155,9 +155,9 @@ app.get("/api/yt", auth, wrap(async (q, r) => {
 // ===== الأصوات (يرفعها كبار المسؤولين) =====
 app.get("/api/songs", auth, wrap(async (q, r) => r.json(await col("songs").find({}, { projection: { data: 0 } }).sort({ at: -1 }).toArray())));
 app.post("/api/song", auth, async (q, r, n) => (await isBoss(q)) ? n() : r.status(403).json({ error: "لكبار المسؤولين فقط" }),
-  express.raw({ type: "application/octet-stream", limit: "12mb" }), wrap(async (q, r) => {
+  express.raw({ type: "application/octet-stream", limit: "15mb" }), wrap(async (q, r) => {
   if (!Buffer.isBuffer(q.body) || !q.body.length) return r.status(400).json({ error: "ملف فاضي" });
-  await col("songs").insertOne({ _id: String(rnd(8)), name: txt(q.query.name, 60) || "صوت جديد", data: q.body, at: Date.now() }); r.json({ ok: 1 });
+  await col("songs").insertOne({ _id: String(rnd(8)), name: txt(q.query.name, 60) || "صوت", data: q.body, at: Date.now() }); r.json({ ok: 1 });
 }));
 app.post("/api/songdel", auth, wrap(async (q, r) => {
   if (!(await isBoss(q))) return r.status(403).json({ error: "لكبار المسؤولين فقط" });
@@ -802,7 +802,7 @@ function client() {
     $("#np").textContent = now < 0 ? "اختر صوت" : songs[now].name;
   }
   async function music() {
-    open("الأصوات", `<div class="hero">🎵<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><div id="sl"></div>`);
+    open("الأصوات", `<div class="hero">🔊<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><div id="sl"></div>`);
     const playing = now >= 0 && songs[now] && songs[now]._id;
     songs = await api("songs"); now = songs.findIndex(x => x._id === playing);
     $("#pv").onclick = () => playSong(now - 1); $("#nx").onclick = () => playSong(now + 1);
@@ -944,7 +944,7 @@ function client() {
   async function admin() {
     if (!me.admin) return toast("لكبار المسؤولين فقط");
     const A = (act, id, v) => api("admin", { act, id, v }), time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory", { hour12: true });
-    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"],["music","🎵","الأصوات"],["staff","🎧","توظيف الدعم"]];
+    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"],["music","🔊","الأصوات"],["staff","🎧","توظيف الدعم"]];
     const LOG = { sold: "سولد اوت", locked: "قفل تطبيق", bal: "تعديل رصيد", ban: "إيقاف عضو", del: "حذف منشور", alarm: "إنذار", maint: "صيانة", noreg: "التسجيل", notice: "إشعار", gift: "منحة للكل", sgift: "منحة قطاع", wipe: "مسح قناة", deluser: "حذف عضو", setpin: "تعيين رمز", civil: "تغيير رقم" };
     const btn = (label, a, id, v, cls) => `<button class="${cls || ""}" data-a="${a}" data-id="${esc(id || "")}" data-v="${v || ""}">${label}</button>`;
     const ask_ = (label, k, id, cls) => `<button class="${cls || ""}" data-do="${k}" data-id="${esc(id || "")}">${label}</button>`;
@@ -972,9 +972,9 @@ function client() {
       if (page === "calls") box.innerHTML = `<div class="stats">${stat(d.live.length, "جارية")}${stat(d.log.filter(c => c.answered).length, "تم الرد")}${stat(d.log.filter(c => !c.answered).length, "فائتة")}</div>${d.live.map(c => `<div class="lg live"><div class="cr">${av(c.from)}<div class="grow"><b>${esc(c.from)} ↔ ${esc(c.to)}</b><small>${c.on ? "متصلة الآن، التسجيل يطلع بعد ما تنتهي" : "ترن"}</small></div></div></div>`).join("")}<input id="fq" placeholder="🔎 ابحث في السجل">${d.log.map(c => `<div class="lg fx"><div class="cr">${av(c.from)}<div class="grow"><b>${esc(c.from)} ↔ ${esc(c.to)}</b><small>${time(c.at)}</small></div><em class="${c.answered ? "ok" : "no"}">${c.answered ? "تم الرد" : "فائتة"}</em></div>${c.hasRec ? `<button data-rec="${c._id}">▶ استمع للتسجيل</button>` : ""}</div>`).join("") || empty}`;
       if ($("#fq")) $("#fq").oninput = e => box.querySelectorAll(".fx").forEach(el => el.style.display = el.textContent.includes(e.target.value) ? "" : "none");
       if (page === "music") {
-        box.innerHTML = `<div class="lg"><b>ارفع صوت MP3 (أقصى حجم 12 ميجا)</b><input type="file" id="mf" accept=".mp3,audio/mpeg"></div>` + list.map(x => `<div class="lg cr">🎵<b class="grow">${esc(x.name)}</b><button class="red" data-sd="${x._id}">حذف</button></div>`).join("");
+        box.innerHTML = `<div class="lg"><b>ارفع صوت MP3 (أقصى حجم 15 ميجا)</b><input type="file" id="mf" accept=".mp3,audio/mpeg"></div>` + list.map(x => `<div class="lg cr">🔊<b class="grow">${esc(x.name)}</b><button class="red" data-sd="${x._id}">حذف</button></div>`).join("");
         $("#mf").onchange = async e => {
-          const f = e.target.files[0]; if (!f) return; if (f.size > 12 * 1048576) return toast("الملف أكبر من 12 ميجا");
+          const f = e.target.files[0]; if (!f) return; if (f.size > 15 * 1048576) return toast("الملف أكبر من 15 ميجا");
           toast("جاري الرفع...");
           const res = await fetch("/api/song?name=" + encodeURIComponent(f.name.replace(/\.mp3$/i, "")), { method: "POST", headers: { "x-key": key, "Content-Type": "application/octet-stream" }, body: f });
           toast(res.ok ? "انرفعت ✅" : "فشل الرفع"); if (res.ok) show(page);
