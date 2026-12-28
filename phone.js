@@ -261,6 +261,9 @@ const ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" v
 let iconPng = null;
 app.get("/ph/icon.png", wrap(async (q, r) => { iconPng = iconPng || await require("sharp")(Buffer.from(ICON)).png().toBuffer(); r.type("png").send(iconPng); }));
 app.get("/ph/app.json", (q, r) => r.json({ id: "/go/phone", name: "جوال فلاش", short_name: "جوال فلاش", start_url: "/go/phone", scope: "/", display: "standalone", background_color: "#05080f", theme_color: "#05080f", icons: [{ src: "/ph/icon.png", sizes: "512x512", type: "image/png" }] }));
+// رقم النسخة يتغير تلقائياً إذا تعدل أي ملف
+const VERSION = ["phone.js", "flash.js", "bank.js"].reduce((h, f) => { try { h.update(fs.readFileSync(path.join(__dirname, f))); } catch (e) {} return h; }, crypto.createHash("sha1")).digest("hex").slice(0, 12);
+app.get("/ph/version", (q, r) => r.set("Cache-Control", "no-store").json({ v: VERSION }));
 // ===================== الواجهة =====================
 function client() {
   const $ = s => document.querySelector(s);
@@ -305,14 +308,23 @@ function client() {
     if (withImg) $("#f").onchange = async e => send(await small(e.target.files[0]));
     cur = { ch, load }; await load(); clearInterval(timer); timer = setInterval(load, 8000);
   }
+  function mirrorFree(v, c, cam) {
+    const x = c.getContext("2d");
+    const draw = () => {
+      if (!c.isConnected || v.srcObject !== cam || !cam.active) return;
+      if (v.videoWidth) { if (c.width !== v.videoWidth) { c.width = v.videoWidth; c.height = v.videoHeight; } x.drawImage(v, 0, 0); }
+      requestAnimationFrame(draw);
+    };
+    v.play().catch(() => {}); draw();
+  }
   async function camera(onShot) {
-    open("الكاميرا", `<video id="v" autoplay playsinline muted></video><div class="bar mid"><button id="g">🖼️</button><button id="shot"></button><button id="flip">🔄</button></div>`);
+    open("الكاميرا", `<video id="v" class="raw" autoplay playsinline muted></video><canvas id="vc"></canvas><div class="bar mid"><button id="g">🖼️</button><button id="shot"></button><button id="flip">🔄</button></div>`);
     const start = async () => {
       if (stream) stream.getTracks().forEach(t => t.stop());
       try {
         const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
         if (!$("#v")) return s.getTracks().forEach(t => t.stop());
-        stream = s; $("#v").srcObject = s;
+        stream = s; $("#v").srcObject = s; mirrorFree($("#v"), $("#vc"), s);
       } catch (e) { toast("اسمح للكاميرا وافتح الموقع برابط https"); }
     };
     $("#flip").onclick = () => { facing = facing === "user" ? "environment" : "user"; start(); };
@@ -393,7 +405,7 @@ function client() {
       if (await pinPad("أدخل الرمز") !== pref("pin", "")) return toast("الرمز غلط");
       if (pref("facev", "")) { localStorage.removeItem("p_facev"); return settings(); }
       if (!await ask("🔒 صورتك ما تنحفظ ولا تنرسل. تنحفظ بصمة رقمية لوجهك في جهازك بس. تفعّلها؟")) return;
-      const d = await scan(3); if (!d) return;
+      const d = await scan(2); if (!d) return;
       set("facev", JSON.stringify(d)); toast("تسجل وجهك ✅"); settings();
     };
   }
@@ -658,7 +670,7 @@ function client() {
   function enter() { sessionStorage.setItem("open", "1"); $("#lock").className = "off"; home(); apply(); listen(); needPush(); }
   const pinPad = title => new Promise(done => {
     const m = $("#modal"); let t = "";
-    m.innerHTML = `<div class="pin"><h3>${esc(title)}</h3><p id="pd">○ ○ ○ ○</p><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","✕","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>`; m.className = "on";
+    m.innerHTML = `<div class="pin"><h3>${esc(title)}</h3><p id="pd" dir="ltr">○ ○ ○ ○</p><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","✕","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>`; m.className = "on";
     const end = v => { m.className = ""; done(v); };
     m.querySelectorAll("button").forEach(b => b.onclick = () => { const k = b.textContent; if (k === "✕") return end(null); t = k === "⌫" ? t.slice(0, -1) : (t + k).slice(0, 4); $("#pd").textContent = [0,1,2,3].map(i => i < t.length ? "●" : "○").join(" "); if (t.length === 4) setTimeout(() => end(t), 150); });
   });
@@ -668,14 +680,17 @@ function client() {
   const loadFace = () => faceReady || (faceReady = new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = FA + "/dist/face-api.js"; sc.onload = () => Promise.all([faceapi.nets.tinyFaceDetector, faceapi.nets.faceLandmark68Net, faceapi.nets.faceRecognitionNet].map(n => n.loadFromUri(FA + "/model"))).then(ok, no); sc.onerror = no; document.head.appendChild(sc); }).catch(e => { faceReady = null; throw e; }));
   async function scan(samples) {
     let cam; const m = $("#modal");
-    m.innerHTML = `<div class="scan"><h3>ضع وجهك داخل الدائرة</h3><video autoplay playsinline muted></video><p>${esc(window.FACE_TEXT)}</p><small id="fs">جاري التجهيز...</small></div>`; m.className = "on flash";
+    m.innerHTML = `<div class="scan"><h3>ضع وجهك داخل الدائرة</h3><video class="raw" autoplay playsinline muted></video><canvas class="fv"></canvas><p>${esc(window.FACE_TEXT)}</p><small id="fs">جاري التجهيز...</small></div>`; m.className = "on flash";
     const got = [];
     try {
-      cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); const v = m.querySelector("video"); v.srcObject = cam; await loadFace(); await v.play();
+      cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); const v = m.querySelector("video"); v.srcObject = cam; await v.play(); mirrorFree(v, m.querySelector(".fv"), cam); $("#fs").textContent = "جاري تحميل البصمة (أول مرة تاخذ شوي)..."; await loadFace();
+      const c = m.querySelector(".fv"), opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 });
+      const grab = () => c;
+      await faceapi.detectSingleFace(grab(), opts);
       $("#fs").textContent = "ثبّت وجهك...";
-      for (const end = Date.now() + 9000; got.length < samples && Date.now() < end && m.className;) {
-        const r = await faceapi.detectSingleFace(v, new faceapi.TinyFaceDetectorOptions()).withFaceLandmarks().withFaceDescriptor();
-        if (r) got.push([...r.descriptor]); await new Promise(ok => setTimeout(ok, 200));
+      for (const end = Date.now() + 15000; got.length < samples && Date.now() < end && m.className;) {
+        const r = await faceapi.detectSingleFace(grab(), opts).withFaceLandmarks().withFaceDescriptor();
+        if (r) { got.push([...r.descriptor]); $("#fs").textContent = "✅ " + got.length + " / " + samples; } else $("#fs").textContent = "قرّب وجهك وخله بالنص والإضاءة قدامك"; await new Promise(ok => setTimeout(ok, 80));
       }
     } catch (e) { toast("تعذر تشغيل الكاميرا أو بصمة الوجه"); }
     if (cam) cam.getTracks().forEach(t => t.stop()); m.className = "";
@@ -699,14 +714,24 @@ function client() {
     close(); hang(!!pc);
     if (key) api("me").then(m => { if (applyPin(m) && $("#lock").className !== "off") lock(); }).catch(() => {});
     const l = $("#lock"), pin = pref("pin", ""); let typed = "";
-    l.className = ""; l.innerHTML = `<h1>${new Date().toTimeString().slice(0, 5)}</h1><p id="dots2">${pin ? "أدخل الرمز" : "اضغط للفتح"}</p>${pin ? `<div class="grid3 keys" dir="ltr">${"123456789".split("").map(k => `<button>${k}</button>`).join("")}<span></span><button>0</button></div>` : '<button id="in">فتح الجوال</button>'}${pref("facev", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
+    l.className = ""; l.innerHTML = `<h1>${new Date().toTimeString().slice(0, 5)}</h1><p id="dots2" dir="${pin ? "ltr" : "rtl"}">${pin ? "○ ○ ○ ○" : "اضغط للفتح"}</p>${pin ? `<div class="pin"><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","مسح","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>` : '<button id="in">فتح الجوال</button>'}${pref("facev", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
     if (!pin) $("#in").onclick = async () => {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
       if (await flashIn()) enter();
     };
     else {
       const boot = async () => { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); return flashIn(); };
-      l.querySelectorAll(".keys button").forEach(b => b.onclick = async () => { typed += b.textContent; $("#dots2").textContent = "●".repeat(typed.length); if (typed.length < 4) return; if (typed === pin) { if (await boot()) enter(); else typed = ""; } else { typed = ""; toast("الرمز غلط"); } });
+      let checking = false;
+      const dots = () => $("#dots2").textContent = [0, 1, 2, 3].map(i => i < typed.length ? "●" : "○").join(" ");
+      l.querySelectorAll(".pgrid button").forEach(b => b.onclick = async () => {
+        if (checking) return;
+        const k = b.textContent; typed = k === "⌫" ? typed.slice(0, -1) : k === "مسح" ? "" : (typed + k).slice(0, 4); dots();
+        if (typed.length < 4) return;
+        checking = true;
+        if (typed !== pin) toast("الرمز غلط"); else if (await boot()) enter();
+        typed = ""; if ($("#dots2")) dots(); checking = false;
+      });
+      loadFace().catch(() => {});
       if ($("#fid")) $("#fid").onclick = async () => { if (await boot()) faceUnlock(); };
     }
   }
@@ -719,6 +744,16 @@ function client() {
   if (/iPad/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) >= 700)) document.body.classList.add("pad");
   if (isMobile() && !installed()) gate(`<h1>📲</h1><h2>ثبّت جوال فلاش أول</h2><p>افتح الرابط في Safari (أو Chrome للأندرويد)، اضغط زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية»، وافتحه من الأيقونة.</p>`);
   const was = sessionStorage.getItem("open"); lock(); if (was) flashIn().then(ok => ok && enter());
+  let fails = 0, updating = false;
+  setInterval(async () => {
+    if (updating) return;
+    try {
+      const r = await fetch("/ph/version", { cache: "no-store" }); if (!r.ok) throw 0;
+      const j = await r.json(); fails = 0;
+      if (j.v !== window.VER) { updating = true; hang(!!pc); $("#upd").className = "on"; setTimeout(() => location.reload(), 4000); }
+      else $("#upd").className = "";
+    } catch (e) { if (++fails >= 2) $("#upd").className = "on"; }
+  }, 6000);
   $("#close").onclick = close; $("#homebar").onclick = close;
   setInterval(() => $("#clock").textContent = new Date().toTimeString().slice(0, 5), 1000);
   setInterval(async () => {
@@ -805,13 +840,16 @@ body.pad .side{right:auto;left:calc(50% - min(50% - 20px,410px) - 8px);width:8px
 .mcard{background:#ffffff0a;border:1px solid #3b82f640;border-radius:18px;padding:14px;margin-bottom:10px}.mcard small,.log small{display:block;color:#94a3b8}.mcard.row{gap:10px}.mcard .app i{width:44px;height:44px;margin:0}.grow{flex:1}.row{gap:10px}.tag{background:#1d4ed833;color:#60a5fa;border-radius:20px;padding:3px 10px;font-size:12px}.tag.bad{background:#ef444433;color:#ef4444}.acts2{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.acts2 button{font-size:14px;padding:8px 12px}
 .stats,.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-bottom:14px}.stat{background:linear-gradient(135deg,#1d4ed855,#0a1628);border:1px solid #3b82f655;border-radius:18px;padding:16px}.stat b{font-size:28px;display:block}.tiles button{height:96px;border:1px solid #3b82f640;border-radius:18px}.tiles span{display:block;font-size:30px}.log{display:flex;gap:12px;border-right:2px solid #3b82f6;padding:0 12px 16px}.log i{width:10px;height:10px;border-radius:50%;background:#60a5fa;margin:6px -18px 0 0}
 .pin{margin:auto;text-align:center}.pin p{font-size:28px;margin:18px;color:#60a5fa}.pgrid{display:grid;grid-template-columns:repeat(3,76px);gap:14px;justify-content:center}.pgrid button{width:76px;height:76px;border-radius:50%;font-size:28px;background:#ffffff1f;border:1px solid #3b82f655}
+video.raw{position:absolute!important;width:2px!important;height:2px!important;opacity:0;pointer-events:none;border:0!important}
+#vc{width:100%;max-width:none;height:calc(100% - 90px);object-fit:cover;border-radius:18px}#win[data-app="الكاميرا"] #vc,#win[data-app="سناب cam"] #vc{flex:1;min-height:0;margin:0;border-radius:0}#win[data-app="سناب cam"] #vc{border-radius:24px}.scan canvas.fv{width:220px;height:220px;object-fit:cover;border-radius:50%;border:4px solid #22c55e;box-shadow:0 0 40px #22c55e}#lock .pin{margin:0}
+#upd{display:none;position:fixed;inset:0;z-index:90;background:linear-gradient(160deg,#0a1628,#05080f);flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}#upd.on{display:flex}.spin{width:70px;height:70px;border-radius:50%;border:5px solid #1d4ed833;border-top-color:#60a5fa;animation:spin 1s linear infinite}@keyframes spin{to{rotate:360deg}}.pbar{width:220px;height:6px;background:#ffffff1f;border-radius:9px;overflow:hidden}.pbar i{display:block;width:40%;height:100%;background:#3b82f6;animation:slide 1.2s ease-in-out infinite alternate}@keyframes slide{to{translate:150% 0}}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
-app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}</style></head><body><div id="phone">
+app.get("/", (q, r) => r.set("Cache-Control", "no-store").send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}</style></head><body><div id="phone">
 <header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
-<div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
-<script>window.FACE_TEXT=${JSON.stringify(FACE_TEXT).replace(/</g, "\\u003c")};window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
+<div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="upd"><div class="spin"></div><h2>تحديث جاري للجوال</h2><p>ثواني ويرجع لك كل شي</p><div class="pbar"><i></i></div></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
+<script>window.FACE_TEXT=${JSON.stringify(FACE_TEXT).replace(/</g, "\\u003c")};window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(initPush).then(startKids).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
   .catch(e => { console.error("❌ المونقو:", e.message); process.exit(1); });
