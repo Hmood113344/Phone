@@ -29,8 +29,10 @@ function startKids() {
   child("bank.js", { PORT: String(BANK_PORT), FLASH_URL: FLASH_IN, SELF_URL: BANK_IN, KEEP_FLASH_ALIVE: "false", MONGO_URI: e.BANK_MONGO_URI || e.MONGO_URI });
 }
 const inner = t => t.split(FLASH_IN).join("").split(BANK_IN).join("");
-const HOME_BTN = '<a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
-const app = express(); app.use((req, res, next) => {
+const HOME_BTN = '<style>.mobile-menu{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important;overflow-y:auto!important}body{padding-bottom:calc(80px + env(safe-area-inset-bottom))!important}</style><a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
+const app = express(); const BANK_OPEN = `<!DOCTYPE html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#05080f;color:#e8b84a;font-family:system-ui;text-align:center;padding-top:40vh"><h2 id="m">🏛️ جاري فتح بنك فلاش...</h2><script>fetch("/api/bank/sso").then(function(r){return r.json().then(function(j){if(j.url)return location.replace(j.url);document.getElementById("m").innerHTML=(r.status===401?"سجّل دخولك في فلاش مرة وحدة":"تعذر فتح البنك")+'<br><br><a style="color:#fff" href="/go/flash">فتح فلاش</a><br><br><a style="color:#fff" href="/go/phone">الرجوع للجوال</a>'})}).catch(function(){document.getElementById("m").textContent="تعذر الاتصال، حدّث الصفحة"})</script>`;
+app.use((req, res, next) => {
+  if (req.url.split("?")[0] === "/go/bank") { res.setHeader("Set-Cookie", "fl=1; Path=/; SameSite=Lax"); return res.send(BANK_OPEN); }
   const u = req.url, go = /^\/go\/(flash|phone)(\/.*)?$/.exec(u.split("?")[0]);
   if (go) { res.setHeader("Set-Cookie", "fl=" + (go[1] === "flash" ? 1 : 0) + "; Path=/; SameSite=Lax"); return res.redirect("/" + String(go[2] || "").replace(/^[\/\\]+/, "")); }
   const toFlash = /^\/(auth|verify)\//.test(u) || /(^|;\s*)fl=1/.test(req.headers.cookie || "");
@@ -40,7 +42,7 @@ const app = express(); app.use((req, res, next) => {
     if (!/text\/html/.test(h["content-type"] || "")) { res.writeHead(r.statusCode, h); return r.pipe(res); }
     const parts = []; r.on("data", d => parts.push(d));
     r.on("end", () => {
-      let b = inner(Buffer.concat(parts).toString()); const i = b.lastIndexOf("</body>"); if (i > 0) b = b.slice(0, i) + HOME_BTN + b.slice(i);
+      let b = inner(Buffer.concat(parts).toString()); if (u.startsWith("/bank")) b = b.split('href="/"').join('href="/go/phone"'); const i = b.lastIndexOf("</body>"); if (i > 0) b = b.slice(0, i) + HOME_BTN + b.slice(i);
       delete h["content-length"]; delete h["transfer-encoding"]; delete h.etag; res.writeHead(r.statusCode, h); res.end(b);
     });
   });
@@ -348,16 +350,7 @@ function client() {
     open("الإعدادات", `<div class="card">اسم الشخصية<input id="nm" value="${esc(me.name)}" maxlength="24"><button id="sn" class="wide">حفظ الاسم</button></div><div class="card">الخلفية<div class="grid3">${Object.keys(WALLS).map(w => `<button data-w="${w}">${w}</button>`).join("")}</div></div><div class="card row">لون الأطراف<input type="color" id="ac" value="${pref("accent", "#e8b84a")}" style="width:70px;height:44px"></div><button class="wide" id="wg">إظهار/إخفاء الودجت</button><button class="wide" id="snd">صوت الإنذار: ${pref("snd", "1") === "1" ? "شغال" : "مقفل"}</button><button class="wide" id="clr">مسح الاستديو</button><button class="wide" id="lk">قفل الجوال</button><div class="card dim">جوال فلاش • الإصدار 2</div>`);
     const set = (k, v) => { localStorage.setItem("p_" + k, v); apply(); };
     $("#body").insertAdjacentHTML("afterbegin", `<button class="wide" id="np">🔔 تفعيل إشعارات جوالك</button>`);
-    $("#np").onclick = async () => {
-      if (!("serviceWorker" in navigator) || !window.PushManager) return toast("بالآيفون والآيباد: زر المشاركة ← إضافة إلى الشاشة الرئيسية، وافتحه من الأيقونة");
-      try {
-        if (await Notification.requestPermission() !== "granted") return toast("الإشعارات مرفوضة");
-        const { key: k } = await (await fetch("/ph/key")).json(), reg = await navigator.serviceWorker.register("/ph/sw.js");
-        while (!reg.active) await new Promise(ok => setTimeout(ok, 200));
-        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)) });
-        await api("push", { sub }); toast("تفعلت الإشعارات ✅");
-      } catch (e) { toast("ما قدرنا نفعلها على هذا المتصفح"); }
-    };
+    $("#np").onclick = enablePush;
     setTimeout(() => $("#body").insertAdjacentHTML("afterbegin", `<div class="card friend"><i class="av big">${esc(me.name[0])}</i><div><b>${esc(me.name)}</b><p class="dim">مدني ${me.civil}</p></div></div>`));
     $("#sn").onclick = async () => { await api("name", { name: $("#nm").value }); me = await api("me"); toast("تم ✅"); };
     document.querySelectorAll("[data-w]").forEach(b => b.onclick = () => set("wall", b.dataset.w));
@@ -548,7 +541,7 @@ function client() {
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["جاهز", "", "#e11d48", jahez], ["الدارك شات", "", "#6d28d9", dark], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   EXTRA.push(["العمليات", "", "#1e3a5f", () => feed("العمليات", "ops", true)], ["التعاميم", "", "#7c5a10", () => feed("التعاميم", "bulletin", true)], ["البلاغات", "", "#8b1e1e", () => feed("البلاغات", "report", true)]);
-  const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/flash/bank"]];
+  const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
   const got = () => JSON.parse(pref("apps", "[]"));
   async function store() {
     cfg = await api("cfg");
@@ -604,7 +597,26 @@ function client() {
     if (JSON.stringify(n.locked) !== JSON.stringify(cfg.locked)) { cfg = n; home(); if (n.locked.length && $("#win").dataset.app !== "لوحة المسؤولين") close(); } else cfg = n; } catch (e) {} };
   setInterval(sync, 8000);
   const rand = () => crypto.getRandomValues(new Uint8Array(32));
-  function enter() { $("#lock").className = "off"; home(); apply(); listen(); }
+  async function enablePush() {
+      if (!("serviceWorker" in navigator) || !window.PushManager) return toast("بالآيفون والآيباد: زر المشاركة ← إضافة إلى الشاشة الرئيسية، وافتحه من الأيقونة");
+      try {
+        if (await Notification.requestPermission() !== "granted") return toast("الإشعارات مرفوضة");
+        const { key: k } = await (await fetch("/ph/key")).json(), reg = await navigator.serviceWorker.register("/ph/sw.js");
+        while (!reg.active) await new Promise(ok => setTimeout(ok, 200));
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)) });
+        await api("push", { sub }); toast("تفعلت الإشعارات ✅");
+      } catch (e) { toast("ما قدرنا نفعلها على هذا المتصفح"); }
+  }
+  const isMobile = () => /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+  const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  function gate(html) { const g = $("#gate"); g.innerHTML = html; g.className = "on"; }
+  function needPush() {
+    if (!isMobile() || !window.Notification || !window.PushManager) return;
+    if (Notification.permission === "granted") return enablePush();
+    gate(`<h1>🔔</h1><h2>فعّل الإشعارات</h2><p>لازم تفعلها عشان توصلك الرسائل والمكالمات.</p><button id="gp">تفعيل الإشعارات</button><p class="dim">إذا رفضتها قبل: إعدادات الجهاز ← الإشعارات ← فلاش</p>`);
+    $("#gp").onclick = async () => { await enablePush(); if (Notification.permission === "granted") $("#gate").className = ""; };
+  }
+  function enter() { $("#lock").className = "off"; home(); apply(); listen(); needPush(); }
   // مسح الوجه بشاشة بيضا كأنها كشاف
   async function scan() {
     let cam;
@@ -643,6 +655,7 @@ function client() {
   $("#power").onclick = () => { const o = $("#off"); if (o.className) { o.className = ""; lock(); } else { close(); hang(!!pc); o.className = "on"; } };
   $("#boss").onclick = () => { if (!me || $("#lock").className !== "off") return toast("افتح الجوال أول"); admin().catch(() => {}); };
   if (/iPad/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) >= 700)) document.body.classList.add("pad");
+  if (isMobile() && !installed()) gate(`<h1>📲</h1><h2>ثبّت جوال فلاش أول</h2><p>افتح الرابط في Safari (أو Chrome للأندرويد)، اضغط زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية»، وافتحه من الأيقونة.</p>`);
   lock();
   $("#close").onclick = close; $("#homebar").onclick = close;
   setInterval(() => $("#clock").textContent = new Date().toTimeString().slice(0, 5), 1000);
@@ -725,12 +738,13 @@ input,button,.btn{border:0;background:#1c1c1e}button.wide,.get{background:#0a84f
 #adm{display:none;position:fixed;inset:0;z-index:60;background:#070b14;flex-direction:column}#adm.on{display:flex}#adm header{direction:rtl;justify-content:space-between;align-items:center;background:#0d1526;border-bottom:2px solid #e8b84a;color:#e8b84a}#adm nav{display:flex;gap:6px;overflow-x:auto;padding:10px;background:#0d1526}#adm nav button{flex:none;border-radius:20px}#adm nav .on{background:#e8b84a;color:#000}#adm main{flex:1;overflow:auto;padding:14px;width:100%;max-width:900px;margin:0 auto}
 body.pad #phone{width:min(calc(100% - 40px),820px);height:calc(100% - 30px);margin-top:20px;border-radius:30px;border-width:10px!important;border-color:#1c1c1e!important}body.pad{align-items:flex-start}body.pad .page{grid-template-columns:repeat(6,1fr)}body.pad #dock{width:460px;margin:0 auto}
 body.pad .side{right:auto;left:calc(50% - min(50% - 20px,410px) - 8px);width:8px;border-radius:5px 0 0 5px;transform:none}body.pad #mute{top:110px;height:30px}body.pad #vu{top:166px;height:72px}body.pad #vd{top:250px;height:72px}body.pad #power{left:auto;right:calc(50% - min(50% - 20px,410px) - 8px);top:140px;height:90px;border-radius:0 5px 5px 0}body.pad .side:after{content:"";position:absolute;inset:-6px -12px}body.pad .side:active{width:4px}
+#gate{display:none;position:fixed;inset:0;z-index:65;background:#05080f;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:30px}#gate.on{display:flex}#gate h1{font-size:64px}
 #toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
 
 app.get("/", (q, r) => r.send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}</style></head><body><div id="phone">
 <header><span id="clock"></span><span>⚡ FLASH 5G</span></header><div id="sim">⚠️ تنبيه: هذا الموقع مخصص للمحاكاة واللعب فقط، ولا يمت للواقع بصلة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
-<div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
+<div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
 <script>window.FACE_TEXT=${JSON.stringify(FACE_TEXT).replace(/</g, "\\u003c")};window.ICE=${JSON.stringify([{ urls: "stun:stun.l.google.com:19302" }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL, username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(initPush).then(startKids).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
