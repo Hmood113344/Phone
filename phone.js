@@ -933,6 +933,102 @@ function client() {
   }
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
+  // ===== ألعاب فلاش =====
+  G["ألعاب فلاش"] = "M7 7h10a5 5 0 0 1 5 6l-1 4a2.5 2.5 0 0 1-4 1l-2-3H9l-2 3a2.5 2.5 0 0 1-4-1l-1-4a5 5 0 0 1 5-6zM7 10v4M5 12h4M16 11h.1M18 13h.1";
+  const best = (k, v) => { const b = Math.max(+pref("hs_" + k, 0), v || 0); localStorage.setItem("p_hs_" + k, b); return b; };
+  const GAMES = [["space", "🚀", "حرب الفضاء", "دمّر الغزاة قبل ما يوصلونك", "#4c1d95"], ["road", "🏎️", "مطاردة الرياض", "تفادى السيارات وكل شوي أسرع", "#9f1239"], ["brick", "🧱", "كاسر الطوب", "لا تطيح الكورة", "#075985"], ["merge", "🔢", "2048", "اسحب وادمج لين توصلها", "#92400e"], ["snk", "🐍", "الثعبان", "الكلاسيكية", "#166534"]];
+  function gamesHub() {
+    open("ألعاب فلاش", `<div class="ghero">⚡ ألعاب فلاش<small>حطم رقمك القياسي</small></div>${GAMES.map(g => `<button class="gcard" data-game="${g[0]}" style="--g:${g[4]}"><span>${g[1]}</span><div><b>${g[2]}</b><small>${g[3]}</small></div><em>🏆 ${best(g[0])}</em></button>`).join("")}`);
+    document.querySelectorAll("[data-game]").forEach(b => b.onclick = () => { const k = b.dataset.game; k === "snk" ? snake() : k === "merge" ? merge() : arcade(k); });
+  }
+  function gameOver(k, score, again) {
+    const top = best(k, score);
+    $("#gover").innerHTML = `<h2>انتهت اللعبة</h2><h1>${score}</h1><p>🏆 الأفضل ${top}</p><button id="re">العب مرة ثانية</button><button id="gb">كل الألعاب</button>`;
+    $("#gover").className = "on"; $("#re").onclick = again; $("#gb").onclick = gamesHub; beep(180, .4);
+  }
+  function arcade(k) {
+    const title = GAMES.find(g => g[0] === k)[2];
+    open(title, `<div class="ghud"><b id="gs">0</b><span id="gl">❤️❤️❤️</span></div><div class="gwrap"><canvas class="game" width="320" height="480"></canvas><div id="gover"></div></div><p class="dim">اسحب بإصبعك للتحكم</p>`);
+    const c = $("#body canvas.game"), x = c.getContext("2d"), rnd = n => Math.random() * n;
+    let px = 160, score = 0, lives = 3, tick = 0, foes = [], shots = [], bits = [], safe = 0, last = 0;
+    const ball = { x: 160, y: 380, vx: 2.6, vy: -3.6 };
+    const wall = () => { foes = []; for (let r = 0; r < 5; r++) for (let i = 0; i < 7; i++) foes.push({ x: 6 + i * 44.5, y: 40 + r * 20, c: `hsl(${r * 55 + 190},85%,60%)` }); };
+    if (k === "brick") wall();
+    c.onpointerdown = c.onpointermove = e => { const r = c.getBoundingClientRect(); px = Math.max(24, Math.min(296, (e.clientX - r.left) * 320 / r.width)); };
+    const boom = (bx, by, col) => { for (let i = 0; i < 12; i++) bits.push({ x: bx, y: by, vx: rnd(6) - 3, vy: rnd(6) - 3, t: 30, col }); };
+    const hurt = () => { if (safe > 0) return; lives--; safe = 70; boom(px, 440, "#f87171"); beep(140, .2); };
+    const emo = (t, ex, ey, size) => { x.font = size + "px sans-serif"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(t, ex, ey); };
+    const step = () => {
+      tick++; safe--;
+      x.fillStyle = k === "road" ? "#1f2937" : "#050816"; x.fillRect(0, 0, 320, 480);
+      if (k === "space") {
+        x.fillStyle = "#fff8"; for (let i = 0; i < 40; i++) x.fillRect(i * 83 % 320, (i * 137 + tick * (1 + i % 3)) % 480, 2, 2);
+        if (tick % 12 === 0) shots.push({ x: px, y: 420 });
+        if (tick % Math.max(18, 55 - (score / 60 | 0)) === 0) foes.push({ x: 24 + rnd(272), y: -20, v: 1.2 + rnd(1) + score / 900, e: rnd(1) < .25 ? "☄️" : "👾" });
+        shots.forEach(b => { b.y -= 8; x.fillStyle = "#22d3ee"; x.shadowColor = "#22d3ee"; x.shadowBlur = 12; x.fillRect(b.x - 2, b.y, 4, 14); x.shadowBlur = 0; });
+        foes.forEach(f => {
+          f.y += f.v; emo(f.e, f.x, f.y, 30);
+          shots.forEach(b => { if (!f.dead && Math.abs(b.x - f.x) < 18 && Math.abs(b.y - f.y) < 18) { f.dead = b.y = -99; score += 10; boom(f.x, f.y, "#a78bfa"); beep(520, .05); } });
+          if (!f.dead && (f.y > 480 || (f.y > 420 && Math.abs(f.x - px) < 30))) { f.dead = 1; hurt(); }
+        });
+        emo("🚀", px, 440, 40);
+      }
+      if (k === "road") {
+        const speed = 4 + score / 250;
+        x.fillStyle = "#fbbf24"; for (let l = 1; l < 4; l++) for (let y = (tick * speed) % 60 - 60; y < 480; y += 60) x.fillRect(l * 80 - 2, y, 4, 30);
+        if (tick % Math.max(22, 50 - (score / 80 | 0)) === 0) foes.push({ x: 40 + (rnd(4) | 0) * 80, y: -30, e: ["🚙", "🚕", "🚚"][rnd(3) | 0] });
+        foes.forEach(f => { f.y += speed; emo(f.e, f.x, f.y, 42); if (!f.dead && Math.abs(f.y - 430) < 32 && Math.abs(f.x - px) < 34) { f.dead = 1; hurt(); } });
+        if (tick % 6 === 0) score++;
+        if (safe < 0 || tick % 10 < 5) emo("🚓", px, 430, 44);
+      }
+      if (k === "brick") {
+        ball.x += ball.vx; ball.y += ball.vy;
+        if (ball.x < 8 || ball.x > 312) { ball.vx *= -1; ball.x = Math.max(8, Math.min(312, ball.x)); }
+        if (ball.y < 8) ball.vy = Math.abs(ball.vy);
+        if (ball.vy > 0 && ball.y > 434 && ball.y < 448 && Math.abs(ball.x - px) < 44) { ball.vy = -Math.abs(ball.vy); ball.vx = (ball.x - px) / 9; beep(330, .04); }
+        const hit = foes.find(f => ball.x > f.x && ball.x < f.x + 40 && ball.y > f.y && ball.y < f.y + 16);
+        if (hit) { hit.dead = 1; ball.vy *= -1; score += 10; boom(ball.x, ball.y, hit.c); beep(660, .04); }
+        if (ball.y > 480) { safe = 0; hurt(); Object.assign(ball, { x: px, y: 380, vx: 2.6, vy: -3.6 - score / 1500 }); }
+        foes.forEach(f => { x.fillStyle = f.c; x.fillRect(f.x, f.y, 40, 16); });
+        x.shadowColor = "#38bdf8"; x.shadowBlur = 18; x.fillStyle = "#38bdf8"; x.fillRect(px - 40, 444, 80, 10); x.fillStyle = "#fff"; x.beginPath(); x.arc(ball.x, ball.y, 8, 0, 7); x.fill(); x.shadowBlur = 0;
+      }
+      foes = foes.filter(f => !f.dead && !(f.y > 520)); shots = shots.filter(b => b.y > -20);
+      if (k === "brick" && !foes.length) { wall(); ball.y = 380; ball.vy = -4; }
+      bits.forEach(p => { p.x += p.vx; p.y += p.vy; p.t--; x.fillStyle = p.col; x.fillRect(p.x, p.y, 4, 4); }); bits = bits.filter(p => p.t > 0);
+      $("#gs").textContent = score; $("#gl").textContent = "❤️".repeat(Math.max(0, lives));
+    };
+    const loop = now => {
+      if (!c.isConnected || $("#win").className !== "on") return;
+      // سرعة ثابتة على كل الأجهزة، وتوقف وقت القفل
+      if ($("#lock").className === "off" && now - last >= 15) { last = now; step(); }
+      if (lives <= 0) return gameOver(k, score, () => arcade(k));
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+  function merge() {
+    open("2048", `<div class="ghud"><b id="gs">0</b><span>🏆 ${best("merge")}</span></div><div class="gwrap"><div class="g2048" dir="ltr"></div><div id="gover"></div></div><p class="dim">اسحب يمين ويسار وفوق وتحت</p>`);
+    const el = $("#body .g2048"); let g = Array(16).fill(0), score = 0, sx, sy;
+    const add = () => { const e = g.map((v, i) => v ? -1 : i).filter(i => i >= 0); if (e.length) g[e[Math.random() * e.length | 0]] = Math.random() < .9 ? 2 : 4; };
+    const draw = () => { el.innerHTML = g.map(v => `<i style="${v ? `background:hsl(${45 - Math.log2(v) * 16},85%,${58 - Math.log2(v) * 2}%)` : ""}">${v || ""}</i>`).join(""); $("#gs").textContent = score; };
+    const move = dir => {
+      let changed = false;
+      for (let n = 0; n < 4; n++) {
+        const ids = [0, 1, 2, 3].map(i => dir === "l" ? n * 4 + i : dir === "r" ? n * 4 + 3 - i : dir === "u" ? i * 4 + n : (3 - i) * 4 + n);
+        const v = ids.map(i => g[i]).filter(Boolean), out = [];
+        for (let i = 0; i < v.length; i++) { if (v[i] === v[i + 1]) { out.push(v[i] * 2); score += v[i] * 2; i++; } else out.push(v[i]); }
+        ids.forEach((id, i) => { if (g[id] !== (out[i] || 0)) changed = true; g[id] = out[i] || 0; });
+      }
+      if (!changed) return;
+      add(); draw(); best("merge", score); beep(420, .03);
+      const stuck = g.every((v, i) => v && (i % 4 === 3 || v !== g[i + 1]) && (i > 11 || v !== g[i + 4]));
+      if (stuck) gameOver("merge", score, merge);
+    };
+    el.onpointerdown = e => { sx = e.clientX; sy = e.clientY; el.setPointerCapture(e.pointerId); };
+    el.onpointerup = e => { const dx = e.clientX - sx, dy = e.clientY - sy; if (Math.max(Math.abs(dx), Math.abs(dy)) > 25) move(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "r" : "l") : (dy > 0 ? "d" : "u")); };
+    add(); add(); draw();
+  }
+  EXTRA.push(["ألعاب فلاش", "", "#7c3aed", gamesHub]);
   const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
   const got = () => JSON.parse(pref("apps", "[]"));
   async function store() {
@@ -1152,7 +1248,12 @@ function client() {
   }, 4000);
 }
 
-const CSS = `*{box-sizing:border-box;margin:0;font-family:system-ui;-webkit-user-select:none;user-select:none}input{user-select:text;-webkit-user-select:text}
+const CSS = `.ghero{background:linear-gradient(135deg,#7c3aed,#0ea5e9);border-radius:24px;padding:26px;font-size:28px;font-weight:900;margin-bottom:12px;box-shadow:0 0 30px #7c3aed88}.ghero small{display:block;font-size:13px;font-weight:400}
+.gcard{display:flex;gap:14px;align-items:center;width:100%;text-align:right;margin-bottom:10px;background:linear-gradient(135deg,var(--g),#0b0b12)!important;border:1px solid #ffffff2e!important;border-radius:22px!important;box-shadow:0 8px 22px #0008}.gcard span{font-size:40px}.gcard div{flex:1}.gcard small{display:block;color:#cbd5e1}.gcard em{font-style:normal;color:#fbbf24}
+.ghud{display:flex;justify-content:space-between;font-size:24px;margin-bottom:8px}.gwrap{position:relative;max-width:340px;margin:auto}canvas.game{width:100%;max-width:100%;touch-action:none;border:2px solid #7c3aed;box-shadow:0 0 28px #7c3aed77}
+#gover{display:none;position:absolute;inset:0;background:#000c;border-radius:14px;flex-direction:column;align-items:center;justify-content:center;gap:10px}#gover.on{display:flex}#gover h1{font-size:56px;color:#fbbf24}#gover button{width:70%;background:#7c3aed}
+.g2048{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;background:#1c1917;padding:8px;border-radius:18px;touch-action:none}.g2048 i{aspect-ratio:1;display:grid;place-items:center;border-radius:12px;background:#ffffff12;font-style:normal;font-size:24px;font-weight:900}
+*{box-sizing:border-box;margin:0;font-family:system-ui;-webkit-user-select:none;user-select:none}input{user-select:text;-webkit-user-select:text}
 body{background:#05080f;color:#fff;display:flex;justify-content:center;height:100dvh;overflow:hidden}
 #phone{position:relative;width:min(calc(100% - 16px),400px);height:100%;overflow:hidden;border:3px solid var(--a,#e8b84a);border-radius:42px;background:radial-gradient(circle at 20% 80%,#1d5c8f,transparent 55%),#0a1628;display:flex;flex-direction:column}
 header{display:flex;justify-content:space-between;padding:12px 24px;direction:ltr;font-weight:700}
