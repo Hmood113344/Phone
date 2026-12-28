@@ -157,7 +157,7 @@ app.get("/api/songs", auth, wrap(async (q, r) => r.json(await col("songs").find(
 app.post("/api/song", auth, async (q, r, n) => (await isBoss(q)) ? n() : r.status(403).json({ error: "لكبار المسؤولين فقط" }),
   express.raw({ type: "application/octet-stream", limit: "12mb" }), wrap(async (q, r) => {
   if (!Buffer.isBuffer(q.body) || !q.body.length) return r.status(400).json({ error: "ملف فاضي" });
-  await col("songs").insertOne({ _id: String(rnd(8)), name: txt(q.query.name, 60) || "أغنية", data: q.body, at: Date.now() }); r.json({ ok: 1 });
+  await col("songs").insertOne({ _id: String(rnd(8)), name: txt(q.query.name, 60) || "صوت جديد", data: q.body, at: Date.now() }); r.json({ ok: 1 });
 }));
 app.post("/api/songdel", auth, wrap(async (q, r) => {
   if (!(await isBoss(q))) return r.status(403).json({ error: "لكبار المسؤولين فقط" });
@@ -797,9 +797,9 @@ function client() {
   player.onplay = player.onpause = () => paintSongs();
   function paintSongs() {
     const el = $("#sl"); if (!el) return;
-    el.innerHTML = songs.map((x, i) => `<div class="trk ${i === now ? "on" : ""}" data-s="${i}"><i>${i === now && !player.paused ? "❚❚" : "▶"}</i><b>${esc(x.name)}</b></div>`).join("") || "<p class='dim'>ما فيه أغاني للحين</p>";
+    el.innerHTML = songs.map((x, i) => `<div class="trk ${i === now ? "on" : ""}" data-s="${i}"><i>${i === now && !player.paused ? "❚❚" : "▶"}</i><b>${esc(x.name)}</b></div>`).join("") || "<p class='dim'>ما فيه أصوات للحين</p>";
     el.querySelectorAll("[data-s]").forEach(e => e.onclick = () => +e.dataset.s !== now ? playSong(+e.dataset.s) : player.paused ? player.play() : player.pause());
-    $("#np").textContent = now < 0 ? "اختر أغنية" : songs[now].name;
+    $("#np").textContent = now < 0 ? "اختر صوت" : songs[now].name;
   }
   async function music() {
     open("الأصوات", `<div class="hero">🎵<b id="np"></b><div><button id="pv">⏮</button><button id="pp">⏯</button><button id="nx">⏭</button></div></div><div id="sl"></div>`);
@@ -972,7 +972,7 @@ function client() {
       if (page === "calls") box.innerHTML = `<div class="stats">${stat(d.live.length, "جارية")}${stat(d.log.filter(c => c.answered).length, "تم الرد")}${stat(d.log.filter(c => !c.answered).length, "فائتة")}</div>${d.live.map(c => `<div class="lg live"><div class="cr">${av(c.from)}<div class="grow"><b>${esc(c.from)} ↔ ${esc(c.to)}</b><small>${c.on ? "متصلة الآن، التسجيل يطلع بعد ما تنتهي" : "ترن"}</small></div></div></div>`).join("")}<input id="fq" placeholder="🔎 ابحث في السجل">${d.log.map(c => `<div class="lg fx"><div class="cr">${av(c.from)}<div class="grow"><b>${esc(c.from)} ↔ ${esc(c.to)}</b><small>${time(c.at)}</small></div><em class="${c.answered ? "ok" : "no"}">${c.answered ? "تم الرد" : "فائتة"}</em></div>${c.hasRec ? `<button data-rec="${c._id}">▶ استمع للتسجيل</button>` : ""}</div>`).join("") || empty}`;
       if ($("#fq")) $("#fq").oninput = e => box.querySelectorAll(".fx").forEach(el => el.style.display = el.textContent.includes(e.target.value) ? "" : "none");
       if (page === "music") {
-        box.innerHTML = `<div class="lg"><b>ارفع أغنية MP3 (أقصى حجم 12 ميجا)</b><input type="file" id="mf" accept=".mp3,audio/mpeg"></div>` + list.map(x => `<div class="lg cr">🎵<b class="grow">${esc(x.name)}</b><button class="red" data-sd="${x._id}">حذف</button></div>`).join("");
+        box.innerHTML = `<div class="lg"><b>ارفع صوت MP3 (أقصى حجم 12 ميجا)</b><input type="file" id="mf" accept=".mp3,audio/mpeg"></div>` + list.map(x => `<div class="lg cr">🎵<b class="grow">${esc(x.name)}</b><button class="red" data-sd="${x._id}">حذف</button></div>`).join("");
         $("#mf").onchange = async e => {
           const f = e.target.files[0]; if (!f) return; if (f.size > 12 * 1048576) return toast("الملف أكبر من 12 ميجا");
           toast("جاري الرفع...");
