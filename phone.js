@@ -275,6 +275,17 @@ function client() {
     if (!r.ok) { toast(j.error); throw new Error(j.error); } return j;
   };
   const toast = m => { const t = $("#toast"); t.textContent = m; t.className = "on"; setTimeout(() => t.className = "", 2500); };
+  const t12 = d => (d.getHours() % 12 || 12) + ":" + String(d.getMinutes()).padStart(2, "0") + (d.getHours() < 12 ? " ص" : " م");
+  // طقس الرياض الحقيقي
+  let wx = { t: "--", d: "" };
+  const loadWeather = async () => {
+    try {
+      const c = (await (await fetch("https://api.open-meteo.com/v1/forecast?latitude=24.7136&longitude=46.6753&current=temperature_2m,weather_code")).json()).current, k = c.weather_code;
+      wx = { t: Math.round(c.temperature_2m), d: k === 0 ? "☀️ صحو" : k < 4 ? "⛅ غائم جزئياً" : k < 50 ? "🌫️ ضباب" : k < 80 ? "🌧️ أمطار" : "⛈️ عواصف" };
+      if ($("#wt")) { $("#wt").textContent = wx.t + "°"; $("#wd").textContent = wx.d; }
+    } catch (e) {}
+  };
+  loadWeather(); setInterval(loadWeather, 900000);
   const stop = () => { cur = null; clearInterval(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
   const open = (title, html) => { stop(); $("#win").className = "on"; $("#title").textContent = title; $("#win").dataset.app = title; $("#body").innerHTML = html; };
   const close = () => { stop(); $("#win").className = ""; };
@@ -299,7 +310,7 @@ function client() {
     const load = async () => {
       const a = await api("ch/" + ch), sig = JSON.stringify(a.map(x => [x._id, x.likes.length])); if (sig === old || !$("#list")) return; old = sig;
       if (kind === "chat") a.reverse();
-      $("#list").innerHTML = a.map(x => `<div class="post ${x.uid === me._id || x.name === "مجهول #" + me.dark ? "mine" : ""}"><div class="who"><i class="av">${esc(x.name[0])}</i><b>${esc(x.name)}</b><small>${new Date(x.at).toTimeString().slice(0, 5)}</small></div>${x.img ? `<img src="${esc(x.img)}">` : ""}${x.text ? `<p>${esc(x.text)}</p>` : ""}${kind === "chat" ? "" : `<span class="like" data-like="${x._id}">♥ ${x.likes.length}</span>`}</div>`).join("") || "<p class='dim'>ما فيه شي للحين</p>";
+      $("#list").innerHTML = a.map(x => `<div class="post ${x.uid === me._id || x.name === "مجهول #" + me.dark ? "mine" : ""}"><div class="who"><i class="av">${esc(x.name[0])}</i><b>${esc(x.name)}</b><small>${t12(new Date(x.at))}</small></div>${x.img ? `<img src="${esc(x.img)}">` : ""}${x.text ? `<p>${esc(x.text)}</p>` : ""}${kind === "chat" ? "" : `<span class="like" data-like="${x._id}">♥ ${x.likes.length}</span>`}</div>`).join("") || "<p class='dim'>ما فيه شي للحين</p>";
       document.querySelectorAll("[data-like]").forEach(e => e.onclick = async () => { await api("like/" + e.dataset.like, {}); load(); });
       if (kind === "chat") $("#body").scrollTop = 1e9;
     };
@@ -589,7 +600,7 @@ function client() {
   }
   async function admin() {
     if (!me.admin) return toast("لكبار المسؤولين فقط");
-    const A = (act, id, v) => api("admin", { act, id, v }), time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory");
+    const A = (act, id, v) => api("admin", { act, id, v }), time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory", { hour12: true });
     const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"]];
     const LOG = { sold: "سولد اوت", locked: "قفل تطبيق", bal: "تعديل رصيد", ban: "إيقاف عضو", del: "حذف منشور", alarm: "إنذار", maint: "صيانة", noreg: "التسجيل", notice: "إشعار", gift: "منحة للكل", sgift: "منحة قطاع", wipe: "مسح قناة", deluser: "حذف عضو", setpin: "تعيين رمز", civil: "تغيير رقم" };
     const btn = (label, a, id, v, cls) => `<button class="${cls || ""}" data-a="${a}" data-id="${esc(id || "")}" data-v="${v || ""}">${label}</button>`;
@@ -633,7 +644,7 @@ function client() {
   const icons = (el, list) => { el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""}">${icon(a)}<span>${a[0]}</span></div>`).join(""); [...el.children].forEach((e, i) => e.onclick = () => run(list[i])); };
   function home() {
     const d = new Date(), all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]))], pages = Math.ceil(all.length / 16);
-    $("#widgets").innerHTML = `<div class="wg"><small>لوس سانتوس</small><h1>27°</h1><small>مشمس</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
+    $("#widgets").innerHTML = `<div class="wg"><small>الرياض</small><h1 id="wt">${wx.t}°</h1><small id="wd">${wx.d}</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
     [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 16, i * 16 + 16)));
     $("#dots").textContent = pages > 1 ? "• ".repeat(pages) : "";
@@ -714,7 +725,7 @@ function client() {
     close(); hang(!!pc);
     if (key) api("me").then(m => { if (applyPin(m) && $("#lock").className !== "off") lock(); }).catch(() => {});
     const l = $("#lock"), pin = pref("pin", ""); let typed = "";
-    l.className = ""; l.innerHTML = `<h1>${new Date().toTimeString().slice(0, 5)}</h1><p id="dots2" dir="${pin ? "ltr" : "rtl"}">${pin ? "○ ○ ○ ○" : "اضغط للفتح"}</p>${pin ? `<div class="pin"><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","مسح","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>` : '<button id="in">فتح الجوال</button>'}${pref("facev", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
+    l.className = ""; l.innerHTML = `<h1>${t12(new Date())}</h1><p id="dots2" dir="${pin ? "ltr" : "rtl"}">${pin ? "○ ○ ○ ○" : "اضغط للفتح"}</p>${pin ? `<div class="pin"><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","مسح","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>` : '<button id="in">فتح الجوال</button>'}${pref("facev", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
     if (!pin) $("#in").onclick = async () => {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
       if (await flashIn()) enter();
@@ -755,7 +766,7 @@ function client() {
     } catch (e) { if (++fails >= 2) $("#upd").className = "on"; }
   }, 6000);
   $("#close").onclick = close; $("#homebar").onclick = close;
-  setInterval(() => $("#clock").textContent = new Date().toTimeString().slice(0, 5), 1000);
+  setInterval(() => $("#clock").textContent = t12(new Date()), 1000);
   setInterval(async () => {
     try {
       const a = await (await fetch("/api/alarm")).json(), el = $("#alarm"); el.textContent = a.text ? "🚨 " + a.text + " 🚨" : ""; el.className = a.text ? "on" : "";
