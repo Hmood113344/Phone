@@ -898,7 +898,7 @@ function client() {
   setInterval(poll, 2000);
   // إعادة وصل الصوت إذا علق (مثل روم المحكمة)
   let badAt = 0, reDone = 0, reBusy = false;
-  ["touchend", "click"].forEach(ev => document.addEventListener(ev, () => { const a = $("#au"); if (pc && a.srcObject && a.paused) a.play().catch(() => {}); }, true));
+  ["touchend", "click"].forEach(ev => document.addEventListener(ev, () => { const a = $("#au"); if (pc && a.srcObject && a.paused) a.play().catch(() => {}); Object.values(cyPeers).forEach(x => { if (x.a.srcObject && x.a.paused) x.a.play().catch(() => {}); }); if (cyLeg && cyLeg.a.srcObject && cyLeg.a.paused) cyLeg.a.play().catch(() => {}); }, true));
   setInterval(async () => {
     if (!pc || !pc.remoteDescription || ivr || reBusy) { badAt = 0; return; }
     reBusy = true;
