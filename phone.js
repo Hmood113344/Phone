@@ -1569,6 +1569,11 @@ function client() {
     $("#cyl").appendChild(c); c.animate([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: 300, easing: "ease-out" }); return c;
   };
   async function cyLoad() { cyD = await api("cy/data"); cyDraw(); }
+  function cyStatus() {
+    const cs = $("#cs"); if (!cs) return;
+    const list = Object.values(cyPeers).map(x => x.state);
+    cs.textContent = list.length ? list.join(" | ") : "جاري الاتصال";
+  }
   function cyCallScreen(name) {
     const c = $("#call");
     const btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
@@ -1672,9 +1677,9 @@ function client() {
         if (s.mon !== cyMon) { cyStop(); cyDraw(); }
         else for (const [uid, leg] of Object.entries(s.legs)) {
           if (cyPeers[uid]) continue;
-          const p = new RTCPeerConnection({ iceServers: window.ICE }), a = new Audio(); cyPeers[uid] = { p, a };
-          p.ontrack = e => { a.srcObject = e.streams[0]; a.play().catch(() => {}); };
-          p.onconnectionstatechange = () => { if (p.connectionState === "connected") toast("🎧 متصل بصوت أحد الأطراف"); if (p.connectionState === "failed") toast("🎧 تعذر الاتصال الصوتي (يحتاج TURN)"); };
+          const p = new RTCPeerConnection({ iceServers: window.ICE }), a = new Audio(); cyPeers[uid] = { p, a, got: false, state: "جاري الاتصال" };
+          p.ontrack = e => { a.srcObject = e.streams[0]; a.play().catch(() => {}); cyPeers[uid].got = true; cyPeers[uid].state = "صوت واصل ✅"; cyStatus(); };
+          p.onconnectionstatechange = () => { cyPeers[uid].state = p.connectionState === "connected" ? (cyPeers[uid].got ? "صوت واصل ✅" : "متصل بس بدون صوت ⚠️") : p.connectionState === "failed" ? "فشل (يحتاج TURN) ❌" : "جاري الاتصال"; cyStatus(); };
           await p.setRemoteDescription(leg.offer); cyMic.getTracks().forEach(t => p.addTrack(t, cyMic));
           await p.setLocalDescription(await p.createAnswer()); await cyIce(p);
           await cyDo({ act: "answer", cid: cyMon, uid, sdp: p.localDescription });
