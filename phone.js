@@ -134,7 +134,7 @@ app.get("/api/me", auth, wrap(async (q, r) => {
   if (f && (!f.in || f.uid !== q.me.fuid)) return r.status(401).json({ error: "سجّل دخولك في فلاش" });
   if (f && (f.unit !== q.me.unit || f.rank !== q.me.rank)) { Object.assign(q.me, { unit: f.unit, rank: f.rank }); await col("users").updateOne({ _id: q.me._id }, { $set: { unit: f.unit, rank: f.rank } }); }
   if (f && !!f.boss !== !!q.me.boss) await col("users").updateOne({ _id: q.me._id }, { $set: { boss: !!f.boss } });
-  const admin = !!(f && f.boss); r.json({ ...q.me, admin, hidePanel: !admin });
+  const admin = !!(f && f.boss); r.json({ ...q.me, admin, hidePanel: !admin, locked: !!(f && f.locked) });
 }));
 app.post("/api/name", auth, wrap(async (q, r) => {
   const name = txt(q.body.name, 24); if (!name) return r.status(400).json({ error: "اكتب اسم" });
@@ -238,6 +238,9 @@ const cyEnglish = async ar => {
   try { const j = await get("https://api.mymemory.translated.net/get?langpair=ar|en&q=" + encodeURIComponent(ar)); if (j.responseStatus == 200 && j.responseData.translatedText) return j.responseData.translatedText; } catch (e) {}
   return CY_EN_DEFAULT;
 };
+app.get("/api/myreports", auth, wrap(async (q, r) => {
+  r.json(await col("cyreports").find({ uid: q.me._id }).sort({ at: -1 }).limit(50).toArray());
+}));
 app.get("/api/cy/card", auth, wrap(async (q, r) => {
   const c = await flashMe(q) || {};
   if (c.card) await col("users").updateOne({ _id: q.me._id }, { $set: { mil: c.card } });
@@ -273,7 +276,12 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
   const b = q.body, me = await cyRole(q), now = Date.now(), t = (v, n = 300) => String(v || "").trim().slice(0, n);
   const log = (what, target) => col("cylog").insertOne({ by: q.me.name, what, target, at: now });
   const ok = () => r.json({ ok: 1 }), no = e => r.status(403).json({ error: e });
-  if (b.act === "report") { await col("cyreports").insertOne({ _id: String(now), name: q.me.name, text: t(b.text), status: "جديد", at: now }); return ok(); }
+  if (b.act === "report") {
+    const ref = String(rnd(6)), kind = t(b.kind, 20), sev = ["منخفض", "متوسط", "عالي"].includes(b.severity) ? b.severity : "متوسط";
+    const evidence = Array.isArray(b.evidence) ? b.evidence.filter(x => typeof x === "string").slice(0, 2).map(x => x.slice(0, 700000)) : [];
+    await col("cyreports").insertOne({ _id: String(now), ref, uid: q.me._id, name: q.me.name, kind, severity: sev, text: t(b.text, 800), evidence, status: "جديد", at: now, history: [{ status: "جديد", at: now }] });
+    return r.json({ ok: 1, ref });
+  }
   if (b.act === "offer") { const s = cySig.get(b.cid); if (s && cyLive().some(c => c.cid === b.cid && c.ids.includes(q.me._id))) s.legs[q.me._id] = { offer: b.sdp }; return ok(); }
   if (b.act === "seen") { await col("cyalerts").updateOne({ _id: String(b.id), to: q.me._id }, { $addToSet: { seen: q.me._id } }); return ok(); }
   if (!me.member) return no("للأمن السيبراني فقط");
@@ -295,7 +303,13 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
   }
   if (b.act === "unlisten") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id) cySig.delete(b.cid); }
   if (b.act === "duty") await col("users").updateOne({ _id: q.me._id }, { $set: { duty: !q.me.duty } });
-  if (b.act === "rstatus") { await col("cyreports").updateOne({ _id: b.id }, { $set: { status: t(b.status, 30), handler: q.me.name } }); await log("غيّر حالة بلاغ إلى " + t(b.status, 30)); }
+  if (b.act === "rstatus") {
+    const st = t(b.status, 30);
+    await col("cyreports").updateOne({ _id: b.id }, { $set: { status: st, handler: q.me.name }, $push: { history: { status: st, at: now } } });
+    await log("غيّر حالة بلاغ إلى " + st);
+    const rep = await col("cyreports").findOne({ _id: b.id });
+    if (rep && rep.uid) realPush(rep.uid, "📥 تحديث على بلاغك", "صارت حالته: " + st).catch(() => {});
+  }
   if (b.act === "case") { await col("cycases").insertOne({ _id: String(now), title: t(b.title), suspect: t(b.suspect), evidence: t(b.evidence), team: t(b.team), decision: "", at: now }); await log("فتح قضية " + t(b.title)); }
   if (b.act === "close") { await col("cycases").updateOne({ _id: b.id }, { $set: { decision: t(b.decision), closedBy: q.me._id } }); await log("أغلق قضية: " + t(b.decision)); }
   if (b.act === "punish") {
@@ -1406,7 +1420,7 @@ function client() {
     $("#boss").style.display = me.hidePanel ? "none" : "block";
   }
   const applyPin = m => { const c = m.pinCmd; if (!c || pref("pinAt", "") === String(c.at)) return false; localStorage.setItem("p_pinAt", c.at); if (c.v) localStorage.setItem("p_pin", c.v); else { localStorage.removeItem("p_pin"); localStorage.removeItem("p_facev"); } return true; };
-  const sync = async () => { if (!me) return; try { const m = await api("me"); applyPin(m); me = { ...me, ...m }; $("#boss").style.display = me.hidePanel ? "none" : "block"; const n = await api("cfg");
+  const sync = async () => { if (!me) return; try { const m = await api("me"); applyPin(m); me = { ...me, ...m }; if (me.locked && $("#lock").className === "off") return investLock(); $("#boss").style.display = me.hidePanel ? "none" : "block"; const n = await api("cfg");
     const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
     if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
     const nt = n.notice; if (nt && nt.text && (!nt.to || nt.to === me._id || nt.to === "u:" + me.unit) && pref("seen", "") !== String(nt.at) && Date.now() - nt.at < 864e5) { gate(`<h1>⚡</h1><h2>إشعار من الإدارة</h2><p>${esc(nt.text)}</p><button id="gok">اطلعت</button>`); beep(1000, .5); $("#gok").onclick = () => { localStorage.setItem("p_seen", nt.at); $("#gate").className = ""; needPush(); }; }
@@ -1432,7 +1446,12 @@ function client() {
     gate(`<h1>🔔</h1><h2>فعّل الإشعارات</h2><p>لازم تفعلها عشان توصلك الرسائل والمكالمات.</p><button id="gp">تفعيل الإشعارات</button><p class="dim">إذا رفضتها قبل: إعدادات الجهاز ← الإشعارات ← فلاش</p>`);
     $("#gp").onclick = async () => { await enablePush(); if (Notification.permission === "granted") $("#gate").className = ""; };
   }
-  function enter() { sessionStorage.setItem("open", "1"); $("#lock").className = "off"; home(); apply(); listen(); needPush(); }
+  function investLock() {
+    const l = $("#lock"); l.className = "";
+    l.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:18px;padding:0 24px;text-align:center"><div style="font-size:60px">🔒</div><h1 style="font-size:22px">حسابك تحت التحقيق السيبراني</h1><p class="dim">ما تقدر تستخدم الجوال حالياً لين ما ينتهي التحقيق</p><button id="togo" style="background:#b45309;color:#fff;border:none;border-radius:14px;padding:14px 28px;font-weight:700;font-size:15px">🔗 الدخول لروم التحقيق</button></div>`;
+    $("#togo").onclick = () => location.href = "/go/flash";
+  }
+  function enter() { sessionStorage.setItem("open", "1"); if (me && me.locked) return investLock(); $("#lock").className = "off"; home(); apply(); listen(); needPush(); }
   const pinPad = title => new Promise(done => {
     const m = $("#modal"); let t = "";
     m.innerHTML = `<div class="pin"><h3>${esc(title)}</h3><p id="pd" dir="ltr">○ ○ ○ ○</p><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","✕","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>`; m.className = "on";
@@ -1538,7 +1557,7 @@ function client() {
   let cyD, cyTab = "إنذار", cyMon = null, cyLeg = null, cyPeers = {}, cyTalk = false, cyMic = null, cyBusy = false, cyMember = false;
   const cyDo = b => api("cy/do", b);
   const cyRun = b => cyDo(b).then(() => { toast("تم ✅"); return cyLoad(); });
-  const CY_TABS = [["إنذار", "🚨"], ["الإنذارات", "📡"], ["الرسائل", "💬"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["القضايا", "📁"], ["بحث", "🔎"], ["المنسوبين", "👥"], ["اللوق", "📜"]];
+  const CY_TABS = [["إنذار", "🚨"], ["الإنذارات", "📡"], ["الرسائل", "💬"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["بحث", "🔎"], ["المنسوبين", "👥"], ["اللوق", "📜"]];
   const cyIn = "width:100%;box-sizing:border-box;padding:13px;border-radius:14px;border:1.5px solid #dbe4f3;background:#f7f9fd;color:#0f172a;font-size:16px;margin-top:6px;font-family:inherit";
   const cyGrad = "background:linear-gradient(135deg,#0b1f4d,#1d4ed8);color:#fff;border:1px solid #e8c36a";
   // فورم منبثق: text / area / select / people
@@ -1559,10 +1578,51 @@ function client() {
     };
   });
   const cyApp = ["الأمن السيبراني", "", "#2563eb", () => { open("الأمن السيبراني", ""); cyLoad(); }];
-  BASE.push(["بلاغ سيبراني", "", "#ef4444", async () => {
-    const v = await cySheet("📥 بلاغ للأمن السيبراني", [["kind", "نوع البلاغ", "select", ["سب وإساءة", "احتيال", "اختراق", "إزعاج", "أخرى"].map(x => [x, x])], ["text", "وش صار؟", "area"]], "إرسال البلاغ");
-    if (v) { await cyDo({ act: "report", text: v.kind + ": " + v.text }); toast("وصل بلاغك ✅"); }
-  }]);
+  const REP_KINDS = [["سب وإساءة", "😠"], ["احتيال", "💳"], ["اختراق", "🔓"], ["إزعاج", "📵"], ["أخرى", "❓"]];
+  const REP_BADGE = { "جديد": "#2563eb", "قيد التحقيق": "#d97706", "مغلق": "#16a34a" };
+  async function reportHub() {
+    open("📥 مركز البلاغات", `<button id="newrep" class="wide" style="${cyGrad};border-radius:16px;padding:14px;font-weight:700;margin-bottom:14px">+ بلاغ جديد</button><div id="rlist"><p class="dim" style="text-align:center">جاري التحميل...</p></div>`);
+    $("#newrep").onclick = () => reportWizard();
+    const list = await api("myreports");
+    $("#rlist").innerHTML = list.length ? list.map(x => `<div class="card" data-id="${x._id}" style="cursor:pointer"><b>${esc(x.kind)}</b><p class="dim">${esc((x.text || "").slice(0, 50))}</p><small style="color:${REP_BADGE[x.status] || "#64748b"};font-weight:700">● ${esc(x.status)}</small></div>`).join("") : '<p class="dim" style="text-align:center">ما عندك بلاغات بعد</p>';
+    document.querySelectorAll("#rlist [data-id]").forEach(e => e.onclick = () => reportTrack(e.dataset.id, list.find(x => x._id === e.dataset.id)));
+  }
+  function reportTrack(id, rep) {
+    if (!rep) return reportHub();
+    open("📍 تتبع البلاغ", `<div class="card"><b>${esc(rep.kind)}</b><p class="dim">${esc(rep.text)}</p>${rep.evidence && rep.evidence.length ? `<div style="display:flex;gap:8px;margin-top:8px">${rep.evidence.map(e => `<img src="${e}" style="width:70px;height:70px;object-fit:cover;border-radius:10px">`).join("")}</div>` : ""}</div><h3>الخط الزمني</h3><div style="margin-top:8px">${(rep.history || []).map(h => `<div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:14px"><div style="width:10px;height:10px;border-radius:50%;margin-top:5px;background:${REP_BADGE[h.status] || "#64748b"}"></div><div><b>${esc(h.status)}</b><p class="dim" style="margin:2px 0 0">${new Date(h.at).toLocaleString("ar")}</p></div></div>`).join("")}</div><button id="back2" class="wide">الرجوع لمركز البلاغات</button>`);
+    $("#back2").onclick = () => reportHub();
+  }
+  function reportWizard() {
+    const rw = { kind: "", text: "", severity: "متوسط", evidence: [] };
+    const SEV = ["منخفض", "متوسط", "عالي"];
+    function step1() {
+      open("📥 بلاغ جديد — النوع", `<p class="dim">اختر نوع البلاغ</p><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">${REP_KINDS.map(([k, ic]) => `<button data-k="${esc(k)}" class="card" style="padding:18px 8px;text-align:center;cursor:pointer"><div style="font-size:28px">${ic}</div><b>${esc(k)}</b></button>`).join("")}</div>`);
+      document.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { rw.kind = b.dataset.k; step2(); });
+    }
+    function step2() {
+      open("📥 بلاغ جديد — التفاصيل", `<p class="dim">النوع: <b>${esc(rw.kind)}</b></p><textarea id="rtext" rows="6" placeholder="وش صار بالضبط؟" style="${cyIn}">${esc(rw.text)}</textarea><p style="margin-top:14px;font-weight:700">مستوى الخطورة</p><div style="display:flex;gap:8px;margin-top:6px">${SEV.map(s => `<button data-sev="${s}" class="wide" style="padding:10px;border-radius:12px;${rw.severity === s ? cyGrad : "background:#f1f5f9;color:#0f172a"}">${s}</button>`).join("")}</div><div style="display:flex;gap:10px;margin-top:16px"><button id="rback" class="wide">رجوع</button><button id="rnext" class="wide" style="${cyGrad};border-radius:14px">التالي</button></div>`);
+      document.querySelectorAll("[data-sev]").forEach(b => b.onclick = () => { rw.severity = b.dataset.sev; step2(); });
+      $("#rback").onclick = step1;
+      $("#rnext").onclick = () => { const v = $("#rtext").value.trim(); if (!v) return toast("اكتب وش صار"); rw.text = v; step3(); };
+    }
+    function step3() {
+      open("📥 بلاغ جديد — الأدلة", `<p class="dim">إرفاق صور أو لقطات شاشة (اختياري، حتى صورتين)</p><label class="btn" style="display:inline-block;margin-top:10px">＋ إضافة صورة<input id="rfile" type="file" accept="image/*" hidden></label><div id="rpv" style="display:flex;gap:8px;margin-top:10px">${rw.evidence.map(e => `<img src="${e}" style="width:70px;height:70px;object-fit:cover;border-radius:10px">`).join("")}</div><div style="display:flex;gap:10px;margin-top:16px"><button id="rback" class="wide">رجوع</button><button id="rnext" class="wide" style="${cyGrad};border-radius:14px">التالي</button></div>`);
+      $("#rback").onclick = step2;
+      $("#rfile").onchange = async e => { const f = e.target.files[0]; if (!f) return; if (rw.evidence.length >= 2) return toast("حد أقصى صورتين"); rw.evidence.push(await small(f)); step3(); };
+      $("#rnext").onclick = step4;
+    }
+    function step4() {
+      open("📥 مراجعة وإرسال", `<div class="card"><b>${esc(rw.kind)}</b><p class="dim">${esc(rw.text)}</p><p>مستوى الخطورة: <b>${esc(rw.severity)}</b></p>${rw.evidence.length ? `<div style="display:flex;gap:8px;margin-top:8px">${rw.evidence.map(e => `<img src="${e}" style="width:60px;height:60px;object-fit:cover;border-radius:10px">`).join("")}</div>` : '<p class="dim">بدون صور</p>'}</div><div style="display:flex;gap:10px;margin-top:16px"><button id="rback" class="wide">رجوع</button><button id="rsend" class="wide" style="${cyGrad};border-radius:14px">إرسال البلاغ</button></div>`);
+      $("#rback").onclick = step3;
+      $("#rsend").onclick = async () => { $("#rsend").disabled = true; try { const d = await cyDo({ act: "report", kind: rw.kind, text: rw.text, severity: rw.severity, evidence: rw.evidence }); done(d.ref); } catch (e) { $("#rsend").disabled = false; } };
+    }
+    function done(ref) {
+      open("✅ تم الإرسال", `<div style="text-align:center;padding:30px 10px"><div style="font-size:50px">✅</div><h2>وصل بلاغك</h2><p class="dim">رقمه المرجعي</p><h1 dir="ltr">#${esc(ref)}</h1><p class="dim">بتوصلك إشعار فوري أول ما تتغيّر حالته</p></div><button id="rdone" class="wide" style="${cyGrad};border-radius:14px">مركز البلاغات</button>`);
+      $("#rdone").onclick = () => reportHub();
+    }
+    step1();
+  }
+  BASE.push(["بلاغ سيبراني", "", "#ef4444", () => reportHub()]);
   const cyCard = (html, btns = []) => {
     const c = document.createElement("div"); c.style.cssText = "background:linear-gradient(180deg,#fff,#fbf8f0);color:#0f172a;border-radius:22px;padding:16px;margin-top:12px;border:1px solid #e8c36a66;border-right:5px solid #d4a63a;box-shadow:0 10px 26px #0b1f4d1f;white-space:pre-wrap;line-height:1.8"; c.innerHTML = html;
     if (btns.length) { const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;margin-top:12px"; btns.forEach(([t, f]) => { const b = document.createElement("button"); b.textContent = t; b.style.cssText = cyGrad + ";flex:1;padding:12px;border-radius:14px;font-weight:800;box-shadow:0 6px 14px #1d4ed840"; b.onclick = f; row.appendChild(b); }); c.appendChild(row); }
@@ -1611,10 +1671,14 @@ function client() {
       d.calls.forEach(c => cyCard("📞 " + esc(c.name), [["استماع", async () => { cyStop(); try { cyMic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { return toast("اسمح بالمايك"); } cyMic.getTracks().forEach(t => t.enabled = false); await cyDo({ act: "listen", cid: c.cid }); cyMon = c.cid; cyCallScreen(c.name); }]]));
       if (!d.calls.length) cyCard("ما فيه مكالمات مباشرة");
     }
-    if (cyTab === "البلاغات") d.reports.forEach(x => cyCard(`<b>${esc(x.status)}</b> · ${esc(x.name)}\n${esc(x.text)}${x.handler ? "\nالمستلم: " + esc(x.handler) : ""}`, [["تغيير الحالة", () => form("📥 حالة البلاغ", [["status", "الحالة", "select", ["مستلم", "قيد التحقيق", "مغلق"].map(s => [s, s])]], "حفظ", v => ({ act: "rstatus", id: x._id, status: v.status }))]]));
-    if (cyTab === "القضايا") {
-      cyCard("ملفات القضايا", [["➕ قضية جديدة", () => form("📁 قضية جديدة", [["title", "العنوان"], ["suspect", "المشتبه", "select", d.users.map(u => [esc(u.name), esc(u.name)])], ["evidence", "الأدلة", "area"], ["team", "المحققين"]], "فتح القضية", v => ({ act: "case", ...v }))]]);
-      d.cases.forEach(x => cyCard(`<b>${esc(x.title)}</b>\nالمشتبه: ${esc(x.suspect)}\nالأدلة: ${esc(x.evidence)}\nالمحققين: ${esc(x.team)}\nالقرار: ${esc(x.decision || "مفتوحة")}`, x.decision ? [] : [["إصدار القرار", () => form("⚖️ القرار", [["decision", "القرار", "area"]], "إغلاق القضية", v => ({ act: "close", id: x._id, decision: v.decision }))]]));
+    if (cyTab === "البلاغات") {
+      const REP_COL = { "جديد": "#2563eb", "مستلم": "#2563eb", "قيد التحقيق": "#d97706", "مغلق": "#16a34a" };
+      const SEV_COL = { "منخفض": "#64748b", "متوسط": "#d97706", "عالي": "#dc2626" };
+      ["جديد", "مستلم", "قيد التحقيق", "مغلق"].forEach(section => {
+        const items = d.reports.filter(x => (x.status || "جديد") === section); if (!items.length) return;
+        cyCard(`<b style="color:${REP_COL[section]}">● ${esc(section)} (${items.length})</b>`, []);
+        items.forEach(x => cyCard(`<b>${esc(x.kind || "—")}</b> <span style="color:${SEV_COL[x.severity] || "#64748b"};font-weight:700">● ${esc(x.severity || "—")}</span> · ${esc(x.name)}\n${esc(x.text)}${x.evidence && x.evidence.length ? `\n🖼️ ${x.evidence.length} صورة` : ""}${x.handler ? "\nالمستلم: " + esc(x.handler) : ""}`, [["تغيير الحالة", () => form("📥 حالة البلاغ", [["status", "الحالة", "select", ["مستلم", "قيد التحقيق", "مغلق"].map(s => [s, s])]], "حفظ", v => ({ act: "rstatus", id: x._id, status: v.status }))]]));
+      });
     }
     if (cyTab === "بحث") {
       cyCard(`<input id="cyq" placeholder="🔎 اسم العضو" style="${cyIn}">`);
