@@ -1433,9 +1433,13 @@ function client() {
         if (await Notification.requestPermission() !== "granted") return toast("الإشعارات مرفوضة");
         const { key: k } = await (await fetch("/ph/key")).json(), reg = await navigator.serviceWorker.register("/ph/sw.js");
         while (!reg.active) await new Promise(ok => setTimeout(ok, 200));
-        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)) });
+        const kb = Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+        let sub = await reg.pushManager.getSubscription();
+        const old = sub && sub.options.applicationServerKey;
+        if (sub && (!old || new Uint8Array(old).join() !== kb.join())) { await sub.unsubscribe(); sub = null; }
+        sub = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: kb });
         await api("push", { sub }); toast("تفعلت الإشعارات ✅");
-      } catch (e) { toast("ما قدرنا نفعلها على هذا المتصفح"); }
+      } catch (e) { toast("ما قدرنا نفعل الإشعارات: " + e.message); }
   }
   const isMobile = () => /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
   const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -1467,7 +1471,7 @@ function client() {
     m.innerHTML = `<div class="scan"><h3>ضع وجهك داخل الدائرة</h3><video class="raw" autoplay playsinline muted></video><canvas class="fv"></canvas><small id="fs">جاري التجهيز...</small></div>`; m.className = "on flash";
     const got = [];
     try {
-      cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); const v = m.querySelector("video"); v.srcObject = cam; await v.play(); mirrorFree(v, m.querySelector(".fv"), cam); $("#fs").textContent = "جاري تحميل البصمة (أول مرة تاخذ شوي)..."; await loadFace();
+      cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); const v = m.querySelector("video"); v.srcObject = cam; mirrorFree(v, m.querySelector(".fv"), cam); $("#fs").textContent = "جاري تحميل البصمة (أول مرة تاخذ شوي)..."; await loadFace();
       const c = m.querySelector(".fv"), opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 });
       const grab = () => c;
       await faceapi.detectSingleFace(grab(), opts);
@@ -1793,7 +1797,7 @@ video{width:100%;height:calc(100% - 90px);object-fit:cover;border-radius:18px}.m
 textarea{width:100%;height:100%;background:#16161c;color:#fff;border:0;border-radius:14px;padding:12px;font-size:16px}canvas{display:block;width:100%;max-width:340px;margin:0 auto 8px;border-radius:14px;touch-action:none}audio{width:100%;margin-bottom:8px}#n{font-size:36px}
 #lock{position:absolute;inset:0;z-index:20;background:#05080f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30px}#lock h1{color:var(--a,#e8b84a);font-size:46px}
 #fp{font-size:60px;width:110px;height:110px;display:grid;place-items:center;border-radius:50%;border:3px solid var(--a,#e8b84a);touch-action:none;-webkit-touch-callout:none}#fp.scan{box-shadow:0 0 45px var(--a,#e8b84a);transition:box-shadow .9s}
-.side{position:absolute;right:calc(50% - min(50% - 8px,200px) - 7px);width:7px;background:#c9a85a;border:0;border-radius:0 5px 5px 0;padding:0;transition:transform .12s;z-index:40}.side:active{transform:translateX(-5px)}#power{top:90px;height:70px}#mute{top:180px;height:32px}#vu{top:226px;height:52px}#vd{top:288px;height:52px}
+.side{position:absolute;left:calc(50% - min(50% - 8px,200px) - 7px);width:7px;background:#c9a85a;border:0;border-radius:5px 0 0 5px;padding:0;transition:transform .12s;z-index:40}.side:active{transform:translateX(5px)}#power{top:90px;height:70px;left:auto;right:calc(50% - min(50% - 8px,200px) - 7px);border-radius:0 5px 5px 0}#power:active{transform:translateX(-5px)}#mute{top:180px;height:32px}#vu{top:226px;height:52px}#vd{top:288px;height:52px}
 #off,#hud,#modal,#call,#story{display:none;position:absolute;inset:0;z-index:25}#off.on{display:block;background:#000;animation:fade .3s}@keyframes fade{from{opacity:0}}
 #hud.on{display:block;inset:50px 60px auto;background:#222e;border-radius:18px;padding:12px;text-align:center}.vbar{height:7px;background:#555;border-radius:9px;margin-top:8px;direction:ltr}.vbar div{height:100%;background:#fff;border-radius:9px}
 #modal.on{display:flex;align-items:center;padding:22px;background:#000a;backdrop-filter:blur(8px);z-index:28}#modal form{width:100%;text-align:center;background:#111a2e;border:1px solid var(--a,#e8b84a);border-radius:26px;padding:20px}#modal h3{margin-bottom:14px}
