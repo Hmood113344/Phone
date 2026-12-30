@@ -1143,8 +1143,86 @@ function client() {
       clearInterval(t); delete loading[n]; save("apps", [...new Set([...got(), n])]); home(); beep(1200, .15);
     }, 70);
   }
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["شريحة MOI", "", "#0f7a4a", simApp]];
-  const EXTRA = [["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => feed("إكس", "x", true)], ["حراج", "", "#0f766e", () => feed("حراج", "haraj", true)], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
+  // ===== إكس وحراج (صفحات) =====
+  document.head.insertAdjacentHTML("beforeend", `<style>
+#body:has(>.composer){display:flex;flex-direction:column}#body>.composer{margin-top:auto;flex:none}#body:has(>.composer)>#list{flex:none}
+#body:has(>.pg){display:flex;flex-direction:column}.pg{flex:1 0 auto}.pg input,.pg textarea,.pg select{width:100%;margin-bottom:10px;border-radius:14px;padding:12px;background:#16181c;color:#fff;border:1px solid #2f3336;font-size:16px}
+.tabnav{position:sticky;bottom:-12px;display:flex;background:#000e;border-top:1px solid #2f3336;margin:0 -12px -12px;padding:6px}.tabnav button{flex:1;background:none;color:#777;font-size:20px;padding:6px}.tabnav small{display:block;font-size:11px}.tabnav .on{color:var(--c)}
+.tw{display:flex;gap:10px;padding:12px 0;border-bottom:1px solid #2f3336}.tw>div{flex:1;min-width:0}.tw p{margin:4px 0;overflow-wrap:anywhere}.tw img{width:100%;border-radius:18px;border:1px solid #2f3336}.tw small{color:#71767b}.tw .lk{background:none;color:#f91880;padding:4px 0}
+.xhead{display:flex;gap:12px;align-items:center;padding:18px;border-radius:22px;background:linear-gradient(135deg,#1d9bf0,#0b3b66);margin-bottom:8px}.tag{display:block;width:100%;text-align:right;padding:12px;margin-bottom:6px}
+.hjhero{padding:20px;border-radius:24px;background:linear-gradient(135deg,#14b8a6,#064e3b);margin-bottom:10px;font-size:24px;font-weight:900}.hjhero small{display:block;font-size:13px;font-weight:400}
+.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:10px}.chips button{flex:none;border-radius:20px;padding:8px 14px}.chips .on{background:#14b8a6;color:#000}
+.hjgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.ad{background:#14201e;border:1px solid #1f3b36;border-radius:18px;overflow:hidden;cursor:pointer;min-width:0}.ad .ph{height:120px;display:grid;place-items:center;font-size:44px;background:#0d2b27 center/cover}.ad div{padding:8px;overflow-wrap:anywhere}.price{color:#5eead4;font-weight:800}</style>`);
+  const tabs = (items, on, color) => `<div class="tabnav" style="--c:${color}">${items.map(t => `<button data-t="${t[0]}" class="${t[0] === on ? "on" : ""}">${t[1]}<small>${t[2]}</small></button>`).join("")}</div>`;
+  const bindTabs = go => document.querySelectorAll(".tabnav button").forEach(b => b.onclick = () => go(b.dataset.t));
+  const watchCh = (ch, draw) => { let old = ""; const load = async () => { const a = await api("ch/" + ch), sig = JSON.stringify(a.map(x => [x._id, x.likes.length])); if (sig === old) return; old = sig; draw(a); }; cur = { ch, load }; clearInterval(timer); timer = setInterval(load, 8000); load().catch(e => toast(e.message)); return load; };
+
+  function xApp(tab = "home", q = "") {
+    open("إكس", `<div class="pg"></div>${tabs([["home", "🏠", "الرئيسية"], ["search", "🔎", "استكشف"], ["new", "✍️", "تغريد"], ["me", "👤", "حسابي"]], tab, "#1d9bf0")}`);
+    bindTabs(t => xApp(t));
+    const pg = $("#body .pg");
+    if (tab === "new") {
+      cur = null; clearInterval(timer);
+      pg.innerHTML = `<textarea id="xt" rows="5" maxlength="400" placeholder="وش يصير؟"></textarea><input id="xi" type="file" accept="image/*"><button class="wide" id="xs">نشر</button>`;
+      $("#xs").onclick = async () => { try { const f = $("#xi").files[0]; await api("ch/x", { text: $("#xt").value, img: f ? await small(f) : "" }); xApp(); } catch (e) { toast(e.message); } };
+      return;
+    }
+    if (tab === "search") pg.innerHTML = `<input id="xq" placeholder="ابحث في إكس" value="${esc(q)}"><div id="xr"></div>`;
+    let all = [];
+    const tweets = a => a.map(x => `<div class="tw"><i class="av">${esc(x.name[0])}</i><div><b>${esc(x.name)}</b> <small>${t12(new Date(x.at))}</small>${x.text ? `<p>${esc(x.text)}</p>` : ""}${x.img ? `<img src="${esc(x.img)}">` : ""}<button class="lk" data-id="${x._id}">♥ ${x.likes.length}</button></div></div>`).join("") || "<p class='dim'>ما فيه تغريدات</p>";
+    let load;
+    const likes = () => pg.querySelectorAll(".lk").forEach(b => b.onclick = async () => { await api("like/" + b.dataset.id, {}); load(); });
+    const results = () => {
+      const s = $("#xq").value.trim(), count = {};
+      all.forEach(x => (x.text.match(/#[\p{L}\p{N}_]+/gu) || []).forEach(h => count[h] = (count[h] || 0) + 1));
+      $("#xr").innerHTML = s ? tweets(all.filter(x => (x.text + " " + x.name).includes(s))) : "<h3>🔥 الترند</h3>" + (Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([h, n]) => `<button class="tag" data-h="${esc(h)}">${esc(h)} <small>${n} تغريدة</small></button>`).join("") || "<p class='dim'>ما فيه ترند للحين، اكتب #وسم</p>");
+      pg.querySelectorAll("[data-h]").forEach(b => b.onclick = () => { $("#xq").value = b.dataset.h; results(); });
+      likes();
+    };
+    load = watchCh("x", a => {
+      if (!pg.isConnected) return; all = a;
+      if (tab === "search") return results();
+      const mine = a.filter(x => x.uid === me._id);
+      pg.innerHTML = tab === "me" ? `<div class="xhead"><i class="av big">${esc(me.name[0])}</i><div><b>${esc(me.name)}</b><br><small>${mine.length} تغريدة • ${mine.reduce((n, x) => n + x.likes.length, 0)} إعجاب</small></div></div>${tweets(mine)}` : tweets(a);
+      likes();
+    });
+    if (tab === "search") $("#xq").oninput = results;
+  }
+
+  const CATS = [["الكل", "✨"], ["سيارات", "🚗"], ["عقار", "🏠"], ["أجهزة", "📱"], ["خدمات", "🛠️"], ["أخرى", "📦"]];
+  const adOf = x => { const p = x.text.split("\n"); return p[0] === "§h" ? { ...x, title: p[1], price: p[2], cat: p[3], desc: p.slice(4).join("\n") } : { ...x, title: p[0] || "إعلان", price: "", cat: "أخرى", desc: x.text }; };
+  function harajApp(tab = "home", cat = "الكل") {
+    open("حراج", `<div class="pg"></div>${tabs([["home", "🏠", "الرئيسية"], ["add", "➕", "أضف إعلان"], ["mine", "📋", "إعلاناتي"]], tab, "#2dd4bf")}`);
+    bindTabs(t => harajApp(t));
+    const pg = $("#body .pg");
+    if (tab === "add") {
+      cur = null; clearInterval(timer);
+      pg.innerHTML = `<h3>إعلان جديد</h3><input id="ht" maxlength="40" placeholder="عنوان الإعلان"><input id="hp" maxlength="10" inputmode="numeric" placeholder="السعر"><select id="hc">${CATS.slice(1).map(c => `<option>${c[0]}</option>`).join("")}</select><textarea id="hd" rows="4" maxlength="300" placeholder="الوصف"></textarea><input id="hi" type="file" accept="image/*"><button class="wide" id="hs">نشر الإعلان</button>`;
+      $("#hs").onclick = async () => { const title = $("#ht").value.trim().replace(/\n/g, " "); if (!title) return toast("اكتب العنوان"); try { const f = $("#hi").files[0]; await api("ch/haraj", { text: ["§h", title, $("#hp").value, $("#hc").value, $("#hd").value].join("\n"), img: f ? await small(f) : "" }); toast("انتشر إعلانك ✅"); harajApp("mine"); } catch (e) { toast(e.message); } };
+      return;
+    }
+    let ads = [], s = "";
+    const icon = c => (CATS.find(k => k[0] === c) || CATS[5])[1];
+    const grid = () => {
+      const list = ads.filter(a => (tab !== "mine" || a.uid === me._id) && (cat === "الكل" || a.cat === cat) && (a.title + a.desc).includes(s));
+      $("#hg").innerHTML = list.map(a => `<div class="ad" data-id="${a._id}"><div class="ph" ${a.img ? `style="background-image:url(${esc(a.img)})"` : ""}>${a.img ? "" : icon(a.cat)}</div><div><b>${esc(a.title)}</b><br><span class="price">${a.price ? esc(a.price) + " ريال" : "على السوم"}</span><br><small>${esc(a.name)}</small></div></div>`).join("") || "<p class='dim'>ما فيه إعلانات</p>";
+      pg.querySelectorAll(".ad").forEach(e => e.onclick = () => detail(ads.find(a => String(a._id) === e.dataset.id)));
+    };
+    const detail = a => {
+      cur = null; clearInterval(timer);
+      pg.innerHTML = `<button id="hb">‹ رجوع</button>${a.img ? `<img src="${esc(a.img)}" style="width:100%;border-radius:22px;margin:10px 0">` : `<div class="hjhero">${icon(a.cat)}</div>`}<h2>${esc(a.title)}</h2><p class="price">${a.price ? esc(a.price) + " ريال" : "على السوم"}</p><p>${esc(a.desc)}</p><p class="dim">👤 ${esc(a.name)} • ${esc(a.cat)}</p>${a.uid && a.uid !== me._id ? '<button class="wide" id="hm">💬 راسل البائع</button>' : ""}`;
+      $("#hb").onclick = () => harajApp(tab, cat);
+      if ($("#hm")) $("#hm").onclick = () => feed(a.name, dm(a.uid), true);
+    };
+    pg.innerHTML = `${tab === "home" ? `<div class="hjhero">حراج فلاش<small>بع واشترِ بكل سهولة</small></div><input id="hq" placeholder="🔎 وش تدور؟"><div class="chips">${CATS.map(c => `<button data-c="${c[0]}" class="${c[0] === cat ? "on" : ""}">${c[1]} ${c[0]}</button>`).join("")}</div>` : "<h3>إعلاناتي</h3>"}<div class="hjgrid" id="hg"></div>`;
+    if (tab === "home") {
+      $("#hq").oninput = e => { s = e.target.value.trim(); grid(); };
+      pg.querySelectorAll("[data-c]").forEach(b => b.onclick = () => { cat = b.dataset.c; pg.querySelectorAll("[data-c]").forEach(x => x.className = x === b ? "on" : ""); grid(); });
+    }
+    watchCh("haraj", a => { if (!$("#hg")) return; ads = a.map(adOf); grid(); });
+  }
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
+  const EXTRA = [["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
   Object.assign(G, { "فلاش أركا": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
   const best = (k, v) => { const b = Math.max(+pref("hs_" + k, 0), v || 0); localStorage.setItem("p_hs_" + k, b); return b; };
