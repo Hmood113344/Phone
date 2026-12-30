@@ -2000,6 +2000,23 @@ app.post('/api/flashpay/auth', fpRoute(async (req, res, uid) => {
     fpTokens.set(token, { uid, exp: Date.now() + 60000 });
     res.json({ success: true, token });
 }));
+// رصد الأمن السيبراني: يبلغ الجوال بكل حوالة وطلب قرض ناجح
+app.post(['/api/account/transfer', '/api/account/loan/request'], (req, res, next) => {
+    const send = res.json.bind(res);
+    res.json = body => {
+        if (body && body.success && req.user && process.env.PHONE_URL) {
+            const d = req.body || {};
+            fetch(process.env.PHONE_URL + '/ph/cyflag', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-cy': process.env.CY_KEY || '' },
+                body: JSON.stringify({ name: req.user.username || req.user.id, op: req.path.includes('loan') ? 'loan' : 'transfer', amount: d.amount, to: d.toAccountNumber, note: d.note })
+            }).catch(e => console.log('cyflag:', e.message));
+        }
+        return send(body);
+    };
+    next();
+});
+
 app.post(['/api/account/transfer', '/api/account/loan/request', '/api/account/loan/pay', '/api/shop/buy', '/api/tamara/pay'], (req, res, next) => {
     const k = (req.body || {}).fpToken, t = fpTokens.get(k);
     fpTokens.delete(k);
