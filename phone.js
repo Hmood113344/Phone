@@ -493,18 +493,22 @@ let vapid = null;
 async function initPush() {
   let v = await col("cfg").findOne({ _id: "vapid" });
   if (!v) { v = { _id: "vapid", ...webpush.generateVAPIDKeys() }; await col("cfg").insertOne(v); }
-  vapid = v; webpush.setVapidDetails("mailto:admin@flash.local", v.publicKey, v.privateKey);
+  vapid = v; webpush.setVapidDetails(process.env.VAPID_SUBJECT || "mailto:admin@flash.sa", v.publicKey, v.privateKey);
 }
 async function realPush(uid, title, body) {
-  const u = await col("users").findOne({ _id: uid }); if (!vapid || !u || !u.sub) return;
-  webpush.sendNotification(u.sub, JSON.stringify({ title, body })).catch(e => { if (e.statusCode === 404 || e.statusCode === 410) col("users").updateOne({ _id: uid }, { $unset: { sub: 1 } }); });
+  const u = await col("users").findOne({ _id: uid }); if (!vapid || !u || !u.sub) return console.log("push: ما فيه اشتراك للمستخدم " + uid);
+  await webpush.sendNotification(u.sub, JSON.stringify({ title, body }), { TTL: 3600, urgency: "high" }).catch(async e => {
+    console.log("❌ push:", uid, e.statusCode || "", e.body || e.message);
+    if (e.statusCode === 404 || e.statusCode === 410) await col("users").updateOne({ _id: uid }, { $unset: { sub: 1 } });
+  });
 }
 app.get("/ph/key", (q, r) => r.json({ key: vapid && vapid.publicKey }));
 app.post("/api/push", auth, wrap(async (q, r) => {
   const sub = q.body.sub; if (!sub || !/^https:\/\/[\w.-]*(push\.apple\.com|googleapis\.com|mozilla\.com|windows\.com)\//.test(sub.endpoint)) return r.status(400).json({ error: "اشتراك غير صالح" });
   await col("users").updateOne({ _id: q.me._id }, { $set: { sub } }); r.json({ ok: 1 });
 }));
-app.get("/ph/sw.js", (q, r) => r.type("js").send(`self.addEventListener("push", e => { const d = e.data.json(); e.waitUntil(self.registration.showNotification(d.title, { body: d.body })); });
+app.get("/ph/sw.js", (q, r) => r.type("js").send(`self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("push", e => { const d = e.data.json(); e.waitUntil(self.registration.showNotification(d.title, { body: d.body })); });
 self.addEventListener("notificationclick", e => { e.notification.close(); e.waitUntil(clients.openWindow("/go/phone")); });`));
 const ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 150 150"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient></defs><rect width="150" height="150" fill="#0a1020"/><rect x="42" y="18" width="66" height="114" rx="14" fill="none" stroke="#e5e7eb" stroke-width="6"/><path fill="url(#g)" transform="translate(45,45) scale(.6)" d="M58 8L26 55H46L40 92L74 42H54L64 8Z"/><rect x="62" y="25" width="26" height="6" rx="3" fill="#e5e7eb"/></svg>`;
 let iconPng = null;
@@ -1797,7 +1801,7 @@ video{width:100%;height:calc(100% - 90px);object-fit:cover;border-radius:18px}.m
 textarea{width:100%;height:100%;background:#16161c;color:#fff;border:0;border-radius:14px;padding:12px;font-size:16px}canvas{display:block;width:100%;max-width:340px;margin:0 auto 8px;border-radius:14px;touch-action:none}audio{width:100%;margin-bottom:8px}#n{font-size:36px}
 #lock{position:absolute;inset:0;z-index:20;background:#05080f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30px}#lock h1{color:var(--a,#e8b84a);font-size:46px}
 #fp{font-size:60px;width:110px;height:110px;display:grid;place-items:center;border-radius:50%;border:3px solid var(--a,#e8b84a);touch-action:none;-webkit-touch-callout:none}#fp.scan{box-shadow:0 0 45px var(--a,#e8b84a);transition:box-shadow .9s}
-.side{position:absolute;left:calc(50% - min(50% - 8px,200px) - 7px);width:7px;background:#c9a85a;border:0;border-radius:5px 0 0 5px;padding:0;transition:transform .12s;z-index:40}.side:active{transform:translateX(5px)}#power{top:90px;height:70px;left:auto;right:calc(50% - min(50% - 8px,200px) - 7px);border-radius:0 5px 5px 0}#power:active{transform:translateX(-5px)}#mute{top:180px;height:32px}#vu{top:226px;height:52px}#vd{top:288px;height:52px}
+.side{position:absolute;left:calc(50% - min(50% - 8px,200px) - 7px);width:7px;background:#c9a85a;border:0;border-radius:5px 0 0 5px;padding:0;transition:transform .12s;z-index:40}.side:active{transform:translateX(5px)}#power{top:150px;height:80px;left:auto;right:calc(50% - min(50% - 8px,200px) - 7px);border-radius:0 5px 5px 0}#power:active{transform:translateX(-5px)}#mute{top:90px;height:30px}#vu{top:134px;height:54px}#vd{top:196px;height:54px}
 #off,#hud,#modal,#call,#story{display:none;position:absolute;inset:0;z-index:25}#off.on{display:block;background:#000;animation:fade .3s}@keyframes fade{from{opacity:0}}
 #hud.on{display:block;inset:50px 60px auto;background:#222e;border-radius:18px;padding:12px;text-align:center}.vbar{height:7px;background:#555;border-radius:9px;margin-top:8px;direction:ltr}.vbar div{height:100%;background:#fff;border-radius:9px}
 #modal.on{display:flex;align-items:center;padding:22px;background:#000a;backdrop-filter:blur(8px);z-index:28}#modal form{width:100%;text-align:center;background:#111a2e;border:1px solid var(--a,#e8b84a);border-radius:26px;padding:20px}#modal h3{margin-bottom:14px}
