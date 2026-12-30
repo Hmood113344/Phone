@@ -23,9 +23,10 @@ function child(file, env) {
 }
 ["SIGINT", "SIGTERM"].forEach(sig => process.on(sig, () => { kids.forEach(p => p.kill()); process.exit(0); }));
 function startKids() {
+  const link = { PHONE_URL: "http://127.0.0.1:" + CONFIG.PORT, CY_KEY };
   const e = process.env, site = e.PUBLIC_URL ? { SITE_URL: e.PUBLIC_URL.replace(/\/+$/, "") + "/go/flash" } : {};
   child("flash.js", { PORT: String(FLASH_PORT), BANK_URL: BANK_IN, MONGO_URI: e.FLASH_MONGO_URI || e.MONGO_URI, ...site });
-  child("bank.js", { PORT: String(BANK_PORT), FLASH_URL: FLASH_IN, SELF_URL: BANK_IN, KEEP_FLASH_ALIVE: "false", MONGO_URI: e.BANK_MONGO_URI || e.MONGO_URI });
+  child("bank.js", { PORT: String(BANK_PORT), FLASH_URL: FLASH_IN, SELF_URL: BANK_IN, KEEP_FLASH_ALIVE: "false", ...link, MONGO_URI: e.BANK_MONGO_URI || e.MONGO_URI });
 }
 // ننتظر فلاش لين يقوم (بعد نوم الاستضافة أو إعادة التشغيل) بدل ما نرجّع خطأ
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -203,18 +204,66 @@ app.get("/api/users", auth, wrap(async (q, r) => r.json(await col("users").find(
 const BAD = ["كل زق", "كل تبن", "كل خرا", "زق", "تبن", "يلعن", "حيوان", "كلب", "حمار", "وصخ", "خنيث", "قحبه", "شرموط", "منيوك", "كس امك"];
 const cyNorm = s => " " + String(s || "").replace(/[\u064B-\u0652ـ]/g, "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/(.)\1{2,}/g, "$1").replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
 const cyFlag = (name, type, text) => col("cyflags").insertOne({ name, type, text: String(text).slice(0, 300), at: Date.now() }).catch(() => {});
-const cySpam = new Map(), cySig = new Map();
+const cySpam = new Map(), cySig = new Map(), cyCount = new Map();
+// مطابقة حتى لو لزق بالكلمة حرف (ياكلب، كلبك)، والكلمات القوية تنمسك بأي مكان
+const CY_ANY = ["يلعن", "شرموط", "منيوك", "قحب", "خنيث", " كس امك"];
+const CY_BAD_RE = new RegExp(" [وفب]?(?:يا ?)?(?:ال)?(?:" + BAD.map(w => cyNorm(w).trim()).join("|") + ")(?:كم|كي|ك|ها|هم|ه|ين|ات)? ");
+const CY_LISTS = {
+  "تهديد": ["بقتلك", "اقتلك", "اذبحك", "بدعسك", "اهددك", "افضحك", "انشر صورك"],
+  "اشتباه احتيال": ["رقمك السري", "الرقم السري", "رمز التحقق", "كود التحقق", "ارسل الكود", "عطني الكود", "كلمه السر", "اضاعف فلوسك"],
+  "تهكير": ["تهكير", "هكر", "اختراق", "اخترق"],
+};
+function cyText(name, raw) {
+  const t = cyNorm(raw);
+  if (CY_BAD_RE.test(t) || CY_ANY.some(w => t.includes(w))) cyFlag(name, "سب", raw);
+  for (const [type, words] of Object.entries(CY_LISTS)) if (words.some(w => t.includes(w))) cyFlag(name, type, raw);
+  if (/https?:\/\/|www\.|discord\.gg|\.(com|net|gg)\b/i.test(String(raw || ""))) cyFlag(name, "رابط", raw);
+}
+// يرجع true مرة وحدة لما يوصل العدد للحد خلال المدة
+function cyMany(key, max, ms) {
+  const now = Date.now(), list = (cyCount.get(key) || []).filter(x => now - x < ms).concat(now);
+  cyCount.set(key, list); return list.length === max;
+}
+// يحول تسجيل المكالمة لكتابة (يحتاج المتغير STT_KEY من Groq) ويرصد اللي فيها
+async function cyVoice(name, data) {
+  if (!process.env.STT_KEY) return console.log("رصد الصوت مقفل: ضيف المتغير STT_KEY");
+  const mime = data.slice(5, data.indexOf(";")), ext = mime.includes("webm") ? "webm" : mime.includes("ogg") ? "ogg" : "m4a";
+  const f = new FormData();
+  f.append("file", new Blob([Buffer.from(data.slice(data.indexOf("base64,") + 7), "base64")], { type: mime }), "call." + ext);
+  f.append("model", "whisper-large-v3");
+  f.append("language", "ar");
+  const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: "Bearer " + process.env.STT_KEY }, body: f });
+  if (!res.ok) return console.log("❌ رصد الصوت:", res.status, (await res.text()).slice(0, 200));
+  const text = String((await res.json()).text || "").trim();
+  if (!text) return;
+  await col("cyflags").insertOne({ name, type: "كلام مكالمة", text: text.slice(0, 4000), at: Date.now() });
+  cyText(name, text);
+}
+const CY_KEY = crypto.randomBytes(24).toString("hex");
+app.post("/ph/cyflag", express.json(), (q, r) => {
+  if (q.headers["x-cy"] !== CY_KEY) return r.sendStatus(403);
+  const { name, op, amount, to, note } = q.body, n = Number(amount) || 0;
+  const loan = op === "loan";
+  cyFlag(name, loan ? "طلب قرض" : n >= 10000 ? "حوالة مشبوهة" : "حوالة بنكية", n + (to ? " إلى " + to : "") + (note ? " — " + note : ""));
+  if (!loan && cyMany("bank:" + name, 3, 300000)) cyFlag(name, "حوالات متكررة", "3 حوالات خلال 5 دقايق");
+  if (note) cyText(name, note);
+  r.json({ ok: 1 });
+});
 const cyRole = async q => { const f = await flashMe(q) || {}; return { lead: f.cy || "", member: !!f.cy || f.unit === "الأمن السيبراني" }; };
 app.post(["/api/ch/:ch", "/api/call", "/api/transfer"], auth, wrap2(async (q, r, next) => {
   const isCall = q.path === "/api/call";
   if (q.me.frozen > Date.now() && (!isCall || q.body.offer)) return r.status(403).json({ error: "حسابك مجمد من الأمن السيبراني: " + q.me.frozenWhy });
   if (q.path.startsWith("/api/ch/")) {
-    const t = cyNorm(q.body.text), now = Date.now(), times = (cySpam.get(q.me._id) || []).filter(x => now - x < 20000).concat(now);
+    const now = Date.now(), times = (cySpam.get(q.me._id) || []).filter(x => now - x < 20000).concat(now);
     cySpam.set(q.me._id, times);
-    if (BAD.some(w => t.includes(cyNorm(w)))) cyFlag(q.me.name, "سب", q.body.text);
+    cyText(q.me.name, q.body.text);
     if (times.length === 6) cyFlag(q.me.name, "سبام", "6 رسائل خلال 20 ثانية");
   }
-  if (q.path === "/api/transfer" && Number(q.body.amount) >= 10000) cyFlag(q.me.name, "حوالة مشبوهة", q.body.amount + " إلى " + q.body.civil);
+  if (q.path === "/api/transfer") cyFlag(q.me.name, Number(q.body.amount) >= 10000 ? "حوالة مشبوهة" : "حوالة جوال", q.body.amount + " إلى " + q.body.civil);
+  if (isCall && q.body.offer) {
+    col("users").findOne({ _id: q.body.to }).then(u => cyFlag(q.me.name, "مكالمة", "اتصل على " + (u ? u.name : q.body.to))).catch(() => {});
+    if (cyMany("call:" + q.me._id, 3, 60000)) cyFlag(q.me.name, "إزعاج مكالمات", "3 اتصالات خلال دقيقة");
+  }
   next();
 }));
 const CY_EN_DEFAULT = "Cyber Security alert. Please read the Arabic message above.";
@@ -400,7 +449,10 @@ app.post("/api/admin", wrap(async (q, r) => {
 }));
 app.post("/api/rec", auth, wrap(async (q, r) => {
   const data = String(q.body.data || "");
-  if (/^data:audio\/[\w.+-]+(;codecs=[\w.]+)?;base64,/.test(data)) await col("calls").updateOne({ _id: String(q.body.id), by: q.me._id }, { $set: { rec: data, hasRec: true } });
+  if (/^data:audio\/[\w.+-]+(;codecs=[\w.]+)?;base64,/.test(data)) {
+    const x = await col("calls").updateOne({ _id: String(q.body.id), by: q.me._id }, { $set: { rec: data, hasRec: true } });
+    if (x.matchedCount) cyVoice(q.me.name, data).catch(e => console.log("❌ رصد الصوت:", e.message));
+  }
   r.json({ ok: 1 });
 }));
 app.get("/api/ch/:ch", auth, wrap(async (q, r) => {
@@ -1221,6 +1273,7 @@ function client() {
     }
     watchCh("haraj", a => { if (!$("#hg")) return; ads = a.map(adOf); grid(); });
   }
+  document.head.insertAdjacentHTML("beforeend", `<style>#call.on:after{content:"🔴 المكالمة مسجلة ومرصودة من الأمن السيبراني";font-size:12px;color:#fca5a5;text-align:center}#call.mini:after{display:none}</style>`);
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
