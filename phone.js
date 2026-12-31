@@ -898,13 +898,23 @@ function client() {
     $("#call").parentNode.insertAdjacentHTML("beforeend", `<div id="pop"><div class="${cls || ""}">${html}<button id="popx">موافق</button></div></div>`);
     $("#popx").onclick = () => $("#pop").remove();
   };
+  const copyNum = async () => {
+    if (!me.num) return false;
+    try { await navigator.clipboard.writeText(me.num); }
+    catch (e) { const t = document.createElement("textarea"); t.value = me.num; document.body.appendChild(t); t.select(); const ok = document.execCommand("copy"); t.remove(); if (!ok) return false; }
+    toast("انتسخ رقمك ✅"); return true;
+  };
+  const simLeft = m => m.sim > Date.now() ? "باقي " + Math.ceil((m.sim - Date.now()) / 864e5) + " يوم" : "ما عندك رصيد اتصال";
   const ussd = async code => {
+    if (code === "*150#") copyNum();
     const m = await api("me"); me = { ...me, ...m };
-    if (code === "*150#") popup(`<div style="font-size:44px">📱</div><small>رقم جوالك</small><h1>${esc(me.num)}</h1><small>⚡ ${esc(me.name)} · شبكة فلاش</small>`, "card150");
-    else popup(`<div style="font-size:34px">💰</div><p>رصيدك الحالي</p><h1>${me.bal}$</h1>`);
+    if (code === "*150#") popup(`<div style="font-size:44px">📱</div><small>رقم جوالك</small><h1>${esc(me.num)}</h1><small>⚡ ${esc(me.name)} · شبكة فلاش</small><button id="popc">📋 نسخ الرقم</button>`, "card150");
+    else popup(`<div style="font-size:34px">💰</div><p>رصيد المكالمات</p><h2>${simLeft(me)}</h2><small>${me.sim > Date.now() ? "ينتهي " + new Date(me.sim).toLocaleDateString("ar-SA-u-ca-gregory") : "اشترك من تطبيق شريحة MOI"}</small>`);
+    if ($("#popc")) $("#popc").onclick = copyNum;
   };
   function dial() {
-    open("الهاتف", `<h1 id="n" style="direction:ltr;text-align:center;min-height:44px"></h1><div class="grid3 keys" style="direction:ltr">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><button id="dl" class="wide">📞 اتصال</button><button id="del" class="wide">⌫ مسح</button>`);
+    if (!$("#padcss")) document.head.insertAdjacentHTML("beforeend", `<style id="padcss">#win .dpad{--k:min(72px,9vh,22vw);max-width:320px;margin:0 auto;text-align:center}#win .dpad h1{direction:ltr;min-height:40px;margin:4px 0 10px;font-size:30px}#win .dpad .keys{display:grid;direction:ltr;grid-template-columns:repeat(3,var(--k));justify-content:center;gap:10px 18px}#win .dpad .keys button{width:var(--k);height:var(--k);min-height:0;aspect-ratio:auto;border-radius:50%;padding:0;font-size:26px}#win .dpad .act{display:flex;justify-content:center;gap:18px;margin-top:14px}#win .dpad .act button{width:auto;min-width:120px;margin:0;border:0;border-radius:30px;padding:12px 18px;color:#fff;background:#2c2c2e}#win .dpad .act #dl{background:#30d158}</style>`);
+    open("الهاتف", `<div class="dpad"><h1 id="n"></h1><div class="keys">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><div class="act"><button id="del">⌫ مسح</button><button id="dl">📞 اتصال</button></div></div>`);
     const n = $("#n"), go = async () => {
       const v = n.textContent; if (!v) return;
       try { if (v === "*150#" || v === "*166#") { n.textContent = ""; await ussd(v); } else await call(await api("num/" + encodeURIComponent(v))); } catch (e) { toast(e.message); }
@@ -985,9 +995,9 @@ function client() {
     tap("bk", settings);
   }
   function settings() {
-    open("الإعدادات", `<input id="ss" placeholder="🔎 بحث"><div id="sm">${box(`<button class="sr" id="me"><i class="av">${esc(me.name[0])}</i><span><b>${esc(me.name)}</b><br><small>📱 ${esc(me.num || "")}</small></span><em>‹</em></button>`)}${box(tog("air", "✈️ وضع الطيران", on("air", "0")) + row("nt", "🔔", "#ff3b30", "الإشعارات") + row("snp", "🔊", "#ff2d55", "الأصوات", on("mute", "0") ? "صامت" : ""))}${box(row("wl", "🖼️", "#32ade6", "الخلفية") + row("ds", "☀️", "#0a84ff", "الشاشة والعرض"))}${box(row("se", "🔒", "#34c759", "الوجه ورمز الدخول") + row("pv", "✋", "#5856d6", "الخصوصية"))}${box(row("ap", "🧩", "#8e8e93", "التطبيقات والتخزين") + row("ab", "ℹ️", "#636366", "حول الجوال"))}</div>`);
+    open("الإعدادات", `<input id="ss" placeholder="🔎 بحث"><div id="sm">${box(`<button class="sr" id="me"><i class="av">${esc(me.name[0])}</i><span><b>${esc(me.name)}</b><br><small>📱 ${esc(me.num || "")}</small></span><em>‹</em></button>`)}<button class="wide" id="cpn">📋 نسخ رقمي ${esc(me.num || "")}</button>${box(tog("air", "✈️ وضع الطيران", on("air", "0")) + row("nt", "🔔", "#ff3b30", "الإشعارات") + row("snp", "🔊", "#ff2d55", "الأصوات", on("mute", "0") ? "صامت" : ""))}${box(row("wl", "🖼️", "#32ade6", "الخلفية") + row("ds", "☀️", "#0a84ff", "الشاشة والعرض"))}${box(row("se", "🔒", "#34c759", "الوجه ورمز الدخول") + row("pv", "✋", "#5856d6", "الخصوصية"))}${box(row("ap", "🧩", "#8e8e93", "التطبيقات والتخزين") + row("ab", "ℹ️", "#636366", "حول الجوال"))}</div>`);
     $("#ss").oninput = e => document.querySelectorAll("#sm .sr").forEach(r => r.style.display = r.textContent.includes(e.target.value) ? "" : "none");
-    tap("me", accountPage); tap("nt", notePage); tap("snp", soundPage); tap("wl", wallPage); tap("ds", showPage); tap("se", secPage); tap("pv", privPage); tap("ap", appsPage); tap("ab", aboutPage);
+    tap("cpn", copyNum); tap("me", accountPage); tap("nt", notePage); tap("snp", soundPage); tap("wl", wallPage); tap("ds", showPage); tap("se", secPage); tap("pv", privPage); tap("ap", appsPage); tap("ab", aboutPage);
     tap("air", () => { put("air", on("air", "0") ? "0" : "1"); settings(); });
   }
   const info = (t, v) => `<div class="sr"><span>${t}</span><small>${esc(v)}</small></div>`;
@@ -1175,7 +1185,7 @@ function client() {
     $("#phone").insertAdjacentHTML("beforeend", `<div id="inc"><i>${esc(c.name[0])}</i><p><b>${esc(c.name)}</b><small>${c.support ? "اتصال على الدعم الفني" : "مكالمة واردة"}</small></p><button id="ino">✕</button><button id="iyes">✓</button></div>`);
     $("#ino").onclick = () => hang(true);
   };
-  const hang = tell => { const who = $("#call").className && !ringing && peer !== "support" ? $("#call h1") : null; if (who) { const nm = who.textContent, dur = ct ? $("#cs").textContent : "بدون رد"; api("me").then(m => popup(`<b>انتهت المكالمة</b><p>${esc(nm)}<br>المدة: ${esc(dur)}<br>رصيدك: ${m.bal}$</p>`)).catch(() => {}); } stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
+  const hang = tell => { const who = $("#call").className && !ringing && peer !== "support" ? $("#call h1") : null; if (who) { const nm = who.textContent, dur = ct ? $("#cs").textContent : "بدون رد"; api("me").then(m => popup(`<b>انتهت المكالمة</b><p>${esc(nm)}<br>المدة: ${esc(dur)}<br>رصيد المكالمات: ${simLeft(m)}</p>`)).catch(() => {}); } stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
   const callUI = (name, state, answer) => {
     const c = $("#call"), btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
     c.innerHTML = `<div id="cysec" style="display:none;background:#b45309;color:#fff;padding:7px 10px;border-radius:14px;text-align:center;font-size:13px;font-weight:700;margin:0 10px 8px">🎧 الأمن السيبراني داخل المكالمة</div><div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p><small>🔴 المكالمة مسجلة ومتاحة للإدارة</small></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
