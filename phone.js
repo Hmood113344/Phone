@@ -316,7 +316,7 @@ const nid = () => crypto.randomBytes(6).toString("hex"), cut = (v, n) => String(
 const safe = f => async (q, r) => { try { r.json(await f(q)); } catch (e) { r.status(400).json({ error: e.message }); } };
 app.get("/api/mailbox", auth, safe(async q => ({ email: q.me.email || "", verified: q.me.verified || [] })));
 app.post("/api/mailbox", express.json(), auth, safe(async q => {
-  const name = cut(q.body.name, 20).toLowerCase(), email = name + "@flash.mail";
+  const name = cut(q.body.name, 60).toLowerCase().replace(/@.*$/, ""), email = name + "@flash.mail";
   if (q.me.email) return { email: q.me.email };
   if (!/^[a-z0-9._]{3,20}$/.test(name)) throw new Error("الاسم بالإنجليزي من 3 إلى 20 حرف");
   if (await col("users").findOne({ email })) throw new Error("الإيميل محجوز");
