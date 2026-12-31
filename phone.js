@@ -145,6 +145,7 @@ app.get("/api/me", auth, wrap(async (q, r) => {
   if (f && (!f.in || f.uid !== q.me.fuid)) return r.status(401).json({ error: "سجّل دخولك في فلاش" });
   if (f && (f.unit !== q.me.unit || f.rank !== q.me.rank)) { Object.assign(q.me, { unit: f.unit, rank: f.rank }); await col("users").updateOne({ _id: q.me._id }, { $set: { unit: f.unit, rank: f.rank } }); }
   if (f && !!f.boss !== !!q.me.boss) await col("users").updateOne({ _id: q.me._id }, { $set: { boss: !!f.boss } });
+  if (!q.me.num) { q.me.num = "05" + rnd(8); await col("users").updateOne({ _id: q.me._id }, { $set: { num: q.me.num } }); }
   const admin = !!(f && f.boss); r.json({ ...q.me, admin, hidePanel: !admin, locked: !!(f && f.locked) });
 }));
 app.post("/api/name", auth, wrap(async (q, r) => {
@@ -593,7 +594,7 @@ app.post("/api/admin", wrap(async (q, r) => {
   if (act === "ban") await col("users").updateOne({ _id: String(id) }, { $set: { banned: !!v } });
   if (act === "msgs" || act === "posts") {
     const names = new Map((await col("users").find({}, { projection: { name: 1 } }).toArray()).map(u => [u._id, u.name]));
-    const a = await col("items").find({ ch: act === "msgs" ? /^(dm|dark)_/ : { $in: PUBLIC } }, { projection: { likes: 0 } }).sort({ at: -1 }).limit(100).toArray();
+    const a = await col("items").find({ ch: act === "msgs" ? /^(dm|dark|wa)_/ : { $in: PUBLIC } }, { projection: { likes: 0 } }).sort({ at: -1 }).limit(100).toArray();
     return r.json(a.map(x => ({ ...x, img: x.img ? 1 : 0, pair: x.ch.startsWith("dm_") ? x.ch.split("_").slice(1).map(i => names.get(i) || i).join(" ↔ ") : x.ch })));
   }
   if (act === "del" && mongoose.isValidObjectId(id)) await col("items").deleteOne({ _id: new mongoose.Types.ObjectId(id) });
@@ -625,6 +626,10 @@ app.post("/api/ch/:ch", auth, wrap(async (q, r) => {
   if (!text && !img) return r.status(400).json({ error: "فاضي" });
   if (Date.now() - (last.get(q.me._id) || 0) < 1500) return r.status(429).json({ error: "شوي شوي" });
   last.set(q.me._id, Date.now());
+  if (ch.startsWith("dm_")) {
+    const paid = await col("users").updateOne({ _id: q.me._id, bal: { $gte: 1 } }, { $inc: { bal: -1 }, $push: { tx: { t: "رسالة نصية", v: -1 } } });
+    if (!paid.modifiedCount) return r.status(400).json({ error: "رصيدك ما يكفي للرسالة" });
+  }
   const dark = ch.startsWith("dark_");
   await col("items").insertOne({ ch, uid: dark ? "" : q.me._id, name: dark ? "مجهول #" + q.me.dark : q.me.name, text, img, likes: [], at: Date.now() });
   const dmTo = ch.startsWith("dm_") ? ch.split("_").slice(1).find(i => i !== q.me._id) : null;
@@ -634,6 +639,44 @@ app.post("/api/ch/:ch", auth, wrap(async (q, r) => {
 app.post("/api/like/:id", auth, wrap(async (q, r) => {
   if (mongoose.isValidObjectId(q.params.id)) await col("items").updateOne({ _id: new mongoose.Types.ObjectId(q.params.id), ch: { $in: PUBLIC } }, { $addToSet: { likes: q.me._id } });
   r.json({ ok: 1 });
+}));
+const waCh = (a, b) => "wa_" + [a, b].sort().join("_");
+app.get("/api/num/:n", auth, wrap(async (q, r) => { const u = await col("users").findOne({ num: q.params.n }); u ? r.json({ _id: u._id, name: u.name }) : r.status(404).json({ error: "الرقم غير مستخدم" }); }));
+app.get("/api/sms", auth, wrap(async (q, r) => r.json(await col("items").find({ ch: "sms_" + q.me._id }).sort({ at: -1 }).limit(10).toArray())));
+app.post("/api/wastart", auth, wrap(async (q, r) => {
+  if (txt(q.body.num, 10) !== q.me.num) return r.status(400).json({ error: "اكتب رقمك أنت، تلقاه في الإعدادات" });
+  if (Date.now() - (q.me.waAt || 0) < 30000) return r.status(429).json({ error: "انتظر نص دقيقة" });
+  const code = String(rnd(6)), text = "رمز واتساب: " + code + " لا تعطيه أحد";
+  await col("users").updateOne({ _id: q.me._id }, { $set: { waCode: code, waAt: Date.now(), waTry: 0 } });
+  await col("items").insertOne({ ch: "sms_" + q.me._id, name: "WhatsApp", text, at: Date.now() });
+  r.json({ text });
+}));
+app.post("/api/waverify", auth, wrap(async (q, r) => {
+  const m = q.me;
+  if (!m.waCode || m.waTry >= 5 || Date.now() - m.waAt > 300000) return r.status(400).json({ error: "انتهى الرمز، اطلب رمز جديد" });
+  if (txt(q.body.code, 6) !== m.waCode) { await col("users").updateOne({ _id: m._id }, { $inc: { waTry: 1 } }); return r.status(400).json({ error: "الرمز غلط" }); }
+  await col("users").updateOne({ _id: m._id }, { $set: { wa: true, waCode: "" } }); r.json({ ok: 1 });
+}));
+app.get("/api/wa", auth, wrap(async (q, r) => r.json(q.me.wa ? (await col("users").find({ wa: true }).toArray()).filter(u => u._id !== q.me._id).map(u => ({ _id: u._id, name: u.name, num: u.num })) : [])));
+app.get("/api/wa/:id", auth, wrap(async (q, r) => r.json(q.me.wa ? await col("items").find({ ch: waCh(q.me._id, q.params.id) }).sort({ at: -1 }).limit(60).toArray() : [])));
+app.post("/api/wa/:id", auth, wrap(async (q, r) => {
+  const to = await col("users").findOne({ _id: q.params.id, wa: true }), text = txt(q.body.text, 400);
+  if (!q.me.wa || !to || !text) return r.status(400).json({ error: "ما انرسلت" });
+  if (Date.now() - (last.get(q.me._id) || 0) < 1000) return r.status(429).json({ error: "شوي شوي" });
+  last.set(q.me._id, Date.now());
+  await col("items").insertOne({ ch: waCh(q.me._id, to._id), uid: q.me._id, name: q.me.name, text, img: "", likes: [], at: Date.now() });
+  cyText(q.me.name, text); push(to._id, { t: "wa", from: q.me._id, name: q.me.name, text }); r.json({ ok: 1 });
+}));
+app.get("/api/wahome", auth, wrap(async (q, r) => {
+  if (!q.me.wa) return r.json({ users: [] });
+  const all = (await col("users").find({ wa: true }).toArray()).filter(u => u._id !== q.me._id), users = [];
+  for (const u of all) { const [m] = await col("items").find({ ch: waCh(q.me._id, u._id) }).sort({ at: -1 }).limit(1).toArray(); users.push({ _id: u._id, name: u.name, num: u.num, about: u.waAbout || "", st: Date.now() - (u.waStAt || 0) < 864e5 ? u.waSt : "", stAt: u.waStAt || 0, last: m ? m.text : "", at: m ? m.at : 0 }); }
+  r.json({ users: users.sort((a, b) => b.at - a.at) });
+}));
+app.post("/api/waset", auth, wrap(async (q, r) => {
+  if (!q.me.wa) return r.status(403).json({ error: "فعّل واتساب أول" });
+  const st = txt(q.body.st, 140), about = txt(q.body.about, 80), set = st ? { waSt: st, waStAt: Date.now() } : { waAbout: about };
+  cyText(q.me.name, st || about); await col("users").updateOne({ _id: q.me._id }, { $set: set }); r.json({ ok: 1 });
 }));
 app.post("/api/transfer", auth, wrap(async (q, r) => {
   const v = Math.floor(Number(q.body.amount)), to = await col("users").findOne({ civil: txt(q.body.civil, 12) });
@@ -815,6 +858,7 @@ function client() {
   async function contacts() {
     const a = await api("users");
     open("الجهات", `<p class="dim" style="text-align:center">🛡️ الرسائل مراقبة من الأمن السيبراني</p><input id="q" placeholder="بحث"><div id="list"></div>`);
+    api("sms").then(m => { if (m.length && $("#list")) $("#list").insertAdjacentHTML("beforebegin", `<div class="card"><b>🟢 WhatsApp</b><p>${esc(m[0].text)}</p></div>`); }).catch(() => {});
     const draw = () => { $("#list").innerHTML = a.filter(u => u._id !== me._id && u.name.includes($("#q").value)).map(u => `<div class="card row" data-u="${u._id}"><div><b>${esc(u.name)}</b><p class="dim">العسكري: ${esc(u.mil || "—")} · الحساب: ${u.civil}</p></div>💬</div>`).join(""); document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => feed("محادثة", "dm_" + [me._id, e.dataset.u].sort().join("_"), true)); };
     $("#q").oninput = draw; draw();
   }
@@ -848,10 +892,75 @@ function client() {
     $("#out").onclick = () => location.href = "/go/flash";
     }).catch(() => {});
   }
+  const popup = (html, cls) => {
+    if (!$("#popcss")) document.head.insertAdjacentHTML("beforeend", `<style id="popcss">#pop{position:absolute;inset:0;z-index:60;display:grid;place-items:center;background:#0004;direction:rtl}#pop>div{width:min(78%,300px);background:#fffffff5;color:#111;border-radius:22px;padding:20px 16px;text-align:center;box-shadow:0 20px 60px #0008}#pop button{width:100%;border:0;border-top:1px solid #ddd;background:none;color:#0a7aff;font-size:17px;padding:12px 0 0;margin-top:12px}#pop .card150{background:linear-gradient(135deg,#0f172a,#4c1d95 55%,#e8a820);color:#fff;padding:28px 18px}#pop .card150 h1{font-size:30px;letter-spacing:3px;direction:ltr;margin:14px 0}#pop .card150 button{color:#fff;border-color:#fff4}</style>`);
+    if ($("#pop")) $("#pop").remove();
+    $("#call").parentNode.insertAdjacentHTML("beforeend", `<div id="pop"><div class="${cls || ""}">${html}<button id="popx">موافق</button></div></div>`);
+    $("#popx").onclick = () => $("#pop").remove();
+  };
+  const ussd = async code => {
+    const m = await api("me"); me = { ...me, ...m };
+    if (code === "*150#") popup(`<div style="font-size:44px">📱</div><small>رقم جوالك</small><h1>${esc(me.num)}</h1><small>⚡ ${esc(me.name)} · شبكة فلاش</small>`, "card150");
+    else popup(`<div style="font-size:34px">💰</div><p>رصيدك الحالي</p><h1>${me.bal}$</h1>`);
+  };
   function dial() {
-    open("الهاتف", `<h1 id="n"></h1><div class="grid3 keys">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><button id="call" class="wide">📞 اتصال</button>`);
-    document.querySelectorAll(".keys button").forEach(b => b.onclick = () => $("#n").textContent += b.textContent);
-    $("#call").onclick = () => toast("جاري الاتصال بـ " + $("#n").textContent + " (تمثيلي)");
+    open("الهاتف", `<h1 id="n" style="direction:ltr;text-align:center;min-height:44px"></h1><div class="grid3 keys" style="direction:ltr">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><button id="dl" class="wide">📞 اتصال</button><button id="del" class="wide">⌫ مسح</button>`);
+    const n = $("#n"), go = async () => {
+      const v = n.textContent; if (!v) return;
+      try { if (v === "*150#" || v === "*166#") { n.textContent = ""; await ussd(v); } else await call(await api("num/" + encodeURIComponent(v))); } catch (e) { toast(e.message); }
+    };
+    document.querySelectorAll(".keys button").forEach(b => b.onclick = () => { n.textContent += b.textContent; if (n.textContent === "*150#" || n.textContent === "*166#") go(); });
+    $("#dl").onclick = go; $("#del").onclick = () => n.textContent = n.textContent.slice(0, -1);
+  }
+  let waPeer = "", waName = "", waU = [];
+  const waCss = () => { if (!$("#wacss")) document.head.insertAdjacentHTML("beforeend", `<style id="wacss">#win[data-app="واتساب"]{background:radial-gradient(circle at 85% 0,#15594a,#0b141a 55%)!important;color:#e9edef}.wa{min-height:100%;display:flex;flex-direction:column;direction:rtl}.wahd{display:flex;align-items:center;gap:10px}.wahd h2{margin:6px 0;flex:1;font-size:27px;background:linear-gradient(90deg,#7dffa9,#25d366,#34b7f1);-webkit-background-clip:text;color:transparent}.wahd button{border:0;background:#ffffff14;color:#fff;border-radius:50%;width:40px;height:40px;font-size:19px}.wamain{flex:1;padding-bottom:12px}.wanav{position:sticky;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);background:#111f27f2;border:1px solid #ffffff1a;border-radius:26px;padding:6px}.wanav button{border:0;background:none;color:#8696a0;border-radius:20px;padding:6px 0;font-size:12px}.wanav button b{display:block;font-size:20px}.wanav .on{background:#25d36626;color:#5dfc8a}.wai{width:100%;box-sizing:border-box;background:#1f2c34;border:1px solid #25d36655;border-radius:30px;color:#fff;padding:13px 16px;margin:6px 0;font-size:16px}.wab{width:100%;border:0;border-radius:30px;padding:14px;font-weight:700;color:#04140c;background:linear-gradient(90deg,#5dfc8a,#25d366)}.wah{text-align:center;padding:30px 10px}.wah i,.waa{display:grid;place-items:center;flex:none;font-style:normal;background:linear-gradient(135deg,#5dfc8a,#128c7e)}.wah i{width:96px;height:96px;margin:auto;border-radius:30px;font-size:52px;box-shadow:0 0 50px #25d36688}.waa{width:50px;height:50px;border-radius:50%;font-size:22px;font-weight:700}.waa.ring{outline:3px solid #25d366;outline-offset:2px}.war{display:flex;gap:12px;align-items:center;padding:11px;margin-bottom:8px;border-radius:20px;background:#ffffff0d;border:1px solid #ffffff0f}.war div{flex:1;min-width:0;text-align:right}.war p{margin:3px 0 0;color:#8696a0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.war small{color:#5dfc8a;font-size:11px}.war button{border:0;background:#25d36622;border-radius:50%;width:40px;height:40px}.wam{max-width:78%;width:fit-content;padding:9px 13px;border-radius:18px 18px 4px 18px;margin:6px 0;background:#202c33;overflow-wrap:anywhere}.wam.me{background:linear-gradient(135deg,#00806a,#005c4b);margin-right:auto;border-radius:18px 18px 18px 4px}.wam small{display:block;opacity:.6;font-size:10px}.wabar{position:sticky;bottom:0;display:flex;gap:8px;align-items:center}.wabar .wab{width:52px;flex:none}.watop{position:sticky;top:0;background:#111f27;border-radius:20px;padding:8px;z-index:2}</style>`); };
+  const waAv = (u, ring) => `<i class="waa ${ring ? "ring" : ""}">${esc(u.name[0])}</i>`;
+  const waRow = (u, i, sub, side, ring) => `<div class="war" data-w="${i}">${waAv(u, ring)}<div><b>${esc(u.name)}</b><p>${esc(sub)}</p></div>${side || ""}</div>`;
+  const waChat = i => { const u = waU[i]; waPeer = u._id; waName = u.name; waDraw(); };
+  async function waPage(tab = "chats") {
+    waPeer = "";
+    waU = (await api("wahome")).users; const m = await api("me"); me = { ...me, ...m };
+    let body = "";
+    if (tab === "chats") body = `<input id="waq" class="wai" placeholder="🔎 ابحث">` + (waU.map((u, i) => waRow(u, i, u.last || u.about || u.num, u.at ? `<small>${t12(new Date(u.at))}</small>` : "")).join("") || `<p class="wah">ما فيه أحد سجل للحين</p>`);
+    if (tab === "status") body = `<input id="wst" class="wai" maxlength="140" placeholder="وش في بالك؟"><button id="wsp" class="wab">نشر الحالة (٢٤ ساعة)</button>${me.waSt && Date.now() - me.waStAt < 864e5 ? `<div class="war">${waAv(me, true)}<div><b>حالتي</b><p>${esc(me.waSt)}</p></div></div>` : ""}<h4>آخر الحالات</h4>` + (waU.map((u, i) => u.st ? waRow(u, i, u.st, `<small>${t12(new Date(u.stAt))}</small>`, true) : "").join("") || `<p class="wah">ما فيه حالات</p>`);
+    if (tab === "calls") body = waU.map((u, i) => waRow(u, i, u.num || "", `<button data-c="${i}">📞</button>`)).join("") || `<p class="wah">ما فيه أحد تتصل عليه</p>`;
+    if (tab === "me") body = `<div class="wah"><i>${esc(me.name[0])}</i><h2>${esc(me.name)}</h2><p dir="ltr">${esc(me.num)}</p><input id="wab" class="wai" maxlength="80" placeholder="نبذة عنك" value="${esc(me.waAbout || "").replace(/"/g, "&quot;")}"><button id="wsv" class="wab">حفظ</button></div>`;
+    open("واتساب", `<div class="wa"><div class="wahd"><h2>واتساب</h2></div><div class="wamain">${body}</div><div class="wanav">${[["chats", "💬", "المحادثات"], ["status", "⭕", "الحالات"], ["calls", "📞", "المكالمات"], ["me", "👤", "حسابي"]].map(t => `<button data-t="${t[0]}" class="${t[0] === tab ? "on" : ""}"><b>${t[1]}</b>${t[2]}</button>`).join("")}</div></div>`);
+    document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => waPage(b.dataset.t));
+    if (tab !== "calls") document.querySelectorAll("[data-w]").forEach(e => e.onclick = () => waChat(e.dataset.w));
+    document.querySelectorAll("[data-c]").forEach(b => b.onclick = () => call(waU[b.dataset.c]));
+    if ($("#waq")) $("#waq").oninput = e => document.querySelectorAll("[data-w]").forEach(r => r.style.display = r.textContent.includes(e.target.value.trim()) ? "" : "none");
+    const save = async b => { try { await api("waset", b); toast("تم ✅"); waPage(tab); } catch (e) {} };
+    if ($("#wsp")) $("#wsp").onclick = () => { const st = $("#wst").value.trim(); if (st) save({ st }); };
+    if ($("#wsv")) $("#wsv").onclick = () => save({ about: $("#wab").value.trim() });
+  }
+  async function waDraw() {
+    const id = waPeer, a = await api("wa/" + id);
+    if (waPeer !== id) return;
+    const html = a.reverse().map(x => `<div class="wam ${x.uid === me._id ? "me" : ""}">${esc(x.text)}<small>${t12(new Date(x.at))}</small></div>`).join("");
+    if (!$(`#wamsgs[data-p="${id}"]`)) {
+      open("واتساب", `<div class="wa"><div class="wahd watop"><button id="wbk">›</button>${waAv({ name: waName })}<h2>${esc(waName)}</h2><button id="wcl">📞</button></div><div id="wamsgs" class="wamain" data-p="${id}"></div><div class="wabar"><input id="wt2" class="wai" maxlength="400" placeholder="اكتب رسالة"><button id="ws" class="wab">➤</button></div></div>`);
+      $("#wbk").onclick = () => waPage(); $("#wcl").onclick = () => call({ _id: id, name: waName });
+      const send = async () => { const text = $("#wt2").value.trim(); if (!text) return; try { await api("wa/" + id, { text }); $("#wt2").value = ""; waDraw(); } catch (e) {} };
+      $("#ws").onclick = send; $("#wt2").onkeydown = e => { if (e.key === "Enter") send(); };
+    }
+    $("#wamsgs").innerHTML = html || `<p class="wah">ابدأ السوالف 👋</p>`; $("#ws").scrollIntoView({ block: "end" });
+  }
+  async function waApp() {
+    waCss(); waPeer = "";
+    const m = await api("me"); me = { ...me, ...m };
+    if (!me.wa) {
+      open("واتساب", `<div class="wah"><i>💬</i><h2>أهلاً بك في واتساب</h2><p>ضع رقم الهاتف</p><input id="wn" class="wai" inputmode="numeric" placeholder="05xxxxxxxx"><button id="wg" class="wab">إرسال الرمز</button></div>`);
+      $("#wg").onclick = async () => {
+        try {
+          const r = await api("wastart", { num: $("#wn").value.trim() }); notify("الرسائل · WhatsApp", r.text, contacts);
+          open("واتساب", `<div class="wah"><i>🔐</i><h2>أدخل رمز التحقق</h2><p>وصلك في تطبيق الرسائل</p><input id="wc" class="wai" inputmode="numeric" placeholder="••••••"><button id="wv" class="wab">تحقق</button></div>`);
+          $("#wv").onclick = async () => { try { await api("waverify", { code: $("#wc").value.trim() }); waApp(); } catch (e) { toast(e.message); } };
+        } catch (e) { toast(e.message); }
+      };
+      return;
+    }
+    waPage();
   }
   function sos() { feed("طوارئ 911 — اكتب بلاغك وموقعك", "sos"); }
   function dark() {
@@ -876,14 +985,14 @@ function client() {
     tap("bk", settings);
   }
   function settings() {
-    open("الإعدادات", `<input id="ss" placeholder="🔎 بحث"><div id="sm">${box(`<button class="sr" id="me"><i class="av">${esc(me.name[0])}</i><span><b>${esc(me.name)}</b><br><small>حسابي العسكري</small></span><em>‹</em></button>`)}${box(tog("air", "✈️ وضع الطيران", on("air", "0")) + row("nt", "🔔", "#ff3b30", "الإشعارات") + row("snp", "🔊", "#ff2d55", "الأصوات", on("mute", "0") ? "صامت" : ""))}${box(row("wl", "🖼️", "#32ade6", "الخلفية") + row("ds", "☀️", "#0a84ff", "الشاشة والعرض"))}${box(row("se", "🔒", "#34c759", "الوجه ورمز الدخول") + row("pv", "✋", "#5856d6", "الخصوصية"))}${box(row("ap", "🧩", "#8e8e93", "التطبيقات والتخزين") + row("ab", "ℹ️", "#636366", "حول الجوال"))}</div>`);
+    open("الإعدادات", `<input id="ss" placeholder="🔎 بحث"><div id="sm">${box(`<button class="sr" id="me"><i class="av">${esc(me.name[0])}</i><span><b>${esc(me.name)}</b><br><small>📱 ${esc(me.num || "")}</small></span><em>‹</em></button>`)}${box(tog("air", "✈️ وضع الطيران", on("air", "0")) + row("nt", "🔔", "#ff3b30", "الإشعارات") + row("snp", "🔊", "#ff2d55", "الأصوات", on("mute", "0") ? "صامت" : ""))}${box(row("wl", "🖼️", "#32ade6", "الخلفية") + row("ds", "☀️", "#0a84ff", "الشاشة والعرض"))}${box(row("se", "🔒", "#34c759", "الوجه ورمز الدخول") + row("pv", "✋", "#5856d6", "الخصوصية"))}${box(row("ap", "🧩", "#8e8e93", "التطبيقات والتخزين") + row("ab", "ℹ️", "#636366", "حول الجوال"))}</div>`);
     $("#ss").oninput = e => document.querySelectorAll("#sm .sr").forEach(r => r.style.display = r.textContent.includes(e.target.value) ? "" : "none");
     tap("me", accountPage); tap("nt", notePage); tap("snp", soundPage); tap("wl", wallPage); tap("ds", showPage); tap("se", secPage); tap("pv", privPage); tap("ap", appsPage); tap("ab", aboutPage);
     tap("air", () => { put("air", on("air", "0") ? "0" : "1"); settings(); });
   }
   const info = (t, v) => `<div class="sr"><span>${t}</span><small>${esc(v)}</small></div>`;
   function accountPage() {
-    page("حسابي العسكري", `<div class="mid"><i class="av big">${esc(me.name[0])}</i></div>` + box(info("الاسم", me.name) + info("الرتبة", me.rank || "عسكري") + info("القطاع", me.unit || "غير محدد") + info("الرقم العسكري", me.civil) + info("الرصيد", me.bal + "$")));
+    page("حسابي العسكري", `<div class="mid"><i class="av big">${esc(me.name[0])}</i></div>` + box(info("الاسم", me.name) + info("الرتبة", me.rank || "عسكري") + info("القطاع", me.unit || "غير محدد") + info("الرقم العسكري", me.civil) + info("رقم الجوال", me.num || "—") + info("الرصيد", me.bal + "$")));
   }
   function notePage() {
     page("الإشعارات", box(row("np", "🔔", "#ff3b30", "تفعيل إشعارات جهازك") + tog("mn", "تنبيه الرسائل داخل الجوال", on("msgn", "1"))));
@@ -1066,7 +1175,7 @@ function client() {
     $("#phone").insertAdjacentHTML("beforeend", `<div id="inc"><i>${esc(c.name[0])}</i><p><b>${esc(c.name)}</b><small>${c.support ? "اتصال على الدعم الفني" : "مكالمة واردة"}</small></p><button id="ino">✕</button><button id="iyes">✓</button></div>`);
     $("#ino").onclick = () => hang(true);
   };
-  const hang = tell => { stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
+  const hang = tell => { const who = $("#call").className && !ringing && peer !== "support" ? $("#call h1") : null; if (who) { const nm = who.textContent, dur = ct ? $("#cs").textContent : "بدون رد"; api("me").then(m => popup(`<b>انتهت المكالمة</b><p>${esc(nm)}<br>المدة: ${esc(dur)}<br>رصيدك: ${m.bal}$</p>`)).catch(() => {}); } stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
   const callUI = (name, state, answer) => {
     const c = $("#call"), btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
     c.innerHTML = `<div id="cysec" style="display:none;background:#b45309;color:#fff;padding:7px 10px;border-radius:14px;text-align:center;font-size:13px;font-weight:700;margin:0 10px 8px">🎧 الأمن السيبراني داخل المكالمة</div><div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p><small>🔴 المكالمة مسجلة ومتاحة للإدارة</small></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
@@ -1155,6 +1264,7 @@ function client() {
   }, 2500);
   const alerts = (() => { try { return JSON.parse(localStorage.getItem("p_alerts") || "[]").map(a => ({ ...a, at: new Date(a.at) })); } catch (e) { return []; } })(); const saveN = () => { try { localStorage.setItem("p_alerts", JSON.stringify(alerts)); } catch (e) {} }; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
+    if (e.t === "wa") { if (waPeer === e.from && $("#win").dataset.app === "واتساب") waDraw(); else notify("واتساب · " + e.name, e.text, waApp); return; }
     if (e.t === "call") return poll();
     if (e.t === "sync") return sync();
     if (e.t === "money") return notify("🏛️ بنك فلاش", e.text, bank);
@@ -1213,7 +1323,7 @@ function client() {
   }
   const G = {
     "متصفح فلاش": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM16 8l-2.500 5.500L8 16l2.500-5.500z", "بحث فلاش": "M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.500 15.500 21 21", "بريد فلاش": "M3 5h18v14H3zM3 6l9 7 9-7", "اختصارات فلاش": "M4 4h7v7H4zM13 13h7v7h-7zM16.500 4v7M13 7.500h7M4 14l7 6M11 14l-7 6", "مجلس فلاش": "M5 6c4-2 10-2 14 0l2 11-5 2-1.500-2.500h-3L9 19l-6-2zM9 11v1M15 11v1",
-    "العمليات": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8M12 12l6-6", "التعاميم": "M4 10v4l12 5V5zM4 10H3v4h1M18 9a4 4 0 0 1 0 6", "البلاغات": "M12 3 2 20h20zM12 10v4M12 17h.1", "فلاش": "M13 2 4 14h6l-1 8 9-12h-6z", "ستور فلاش": "M5 8h14l-1 13H6zM9 8a3 3 0 0 1 6 0", "الإعدادات": "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3",
+    "العمليات": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8M12 12l6-6", "التعاميم": "M4 10v4l12 5V5zM4 10H3v4h1M18 9a4 4 0 0 1 0 6", "البلاغات": "M12 3 2 20h20zM12 10v4M12 17h.1", "فلاش": "M13 2 4 14h6l-1 8 9-12h-6z", "ستور فلاش": "M5 8h14l-1 13H6zM9 8a3 3 0 0 1 6 0", "واتساب": "M12 3a9 9 0 0 0-8 13l-1 5 5-1a9 9 0 1 0 4-17zM9 8c0 4 3 7 7 7", "الإعدادات": "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3",
     "الكاميرا": "M3 7h4l2-3h6l2 3h4v13H3zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z", "الصور": "M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4", "الجهات": "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-8 15-8 16 0",
     "سناب": "M6 20V10a6 6 0 0 1 12 0v10l-3-2-3 2-3-2z", "تيك توك": "M14 3v12a4 4 0 1 1-4-4M14 3c0 3 2 5 5 5", "إكس": "M4 4l16 16M20 4 4 20", "جاهز": "M6 19a3 3 0 1 0 0-.1M18 19a3 3 0 1 0 0-.1M6 19l4-9h5l3 9M14 5h3",
     "الدارك شات": "M3 12h18M5 12l2-7h10l2 7M7 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM17 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "حراج": "M3 3h8l10 10-8 8L3 11zM7 7h.1", "الثعبان": "M4 18h9a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h11", "الرسام": "M4 20c4 0 3-4 6-5l9-11 2 2-11 9c-1 3-2 5-6 5",
@@ -1591,7 +1701,7 @@ function client() {
     sel.after(box);
   };
   new MutationObserver(() => document.querySelectorAll("select:not([data-chip])").forEach(chipify)).observe(document.body, { childList: true, subtree: true });
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["واتساب", "", "#25d366", waApp], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
   Object.assign(G, { "فلاش أركا": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
