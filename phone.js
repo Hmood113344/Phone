@@ -214,6 +214,7 @@ const CY_LISTS = {
   "تهكير": ["تهكير", "هكر", "اختراق", "اخترق"],
 };
 function cyText(name, raw) {
+  cyExtra(name, raw);
   const t = cyNorm(raw);
   if (CY_BAD_RE.test(t) || CY_ANY.some(w => t.includes(w))) cyFlag(name, "سب", raw);
   for (const [type, words] of Object.entries(CY_LISTS)) if (words.some(w => t.includes(w))) cyFlag(name, type, raw);
@@ -297,6 +298,7 @@ app.get("/api/dc/:id", auth, dcRoute(async (q, v, room) => (await dc("/channels/
 }))));
 app.post("/api/dc/:id", express.json(), auth, dcRoute(async (q, v, room) => {
   const text = String(q.body.text || "").trim().slice(0, 1000);
+  if (q.me.muted > Date.now()) throw new Error("أنت مكتوم من الأمن السيبراني");
   if (!room.send) throw new Error("ما عندك صلاحية تكتب هنا");
   if (!text) throw new Error("اكتب شي");
   if (Date.now() - (dcLast.get(q.me._id) || 0) < 2000) throw new Error("على مهلك");
@@ -351,6 +353,7 @@ const cyRole = async q => { const f = await flashMe(q) || {}; return { lead: f.c
 app.post(["/api/ch/:ch", "/api/call", "/api/transfer"], auth, wrap2(async (q, r, next) => {
   const isCall = q.path === "/api/call";
   if (q.me.frozen > Date.now() && (!isCall || q.body.offer)) return r.status(403).json({ error: "حسابك مجمد من الأمن السيبراني: " + q.me.frozenWhy });
+  if (q.path.startsWith("/api/ch/") && q.me.muted > Date.now()) return r.status(403).json({ error: "أنت مكتوم من الأمن السيبراني" });
   if (q.path.startsWith("/api/ch/")) {
     const now = Date.now(), times = (cySpam.get(q.me._id) || []).filter(x => now - x < 20000).concat(now);
     cySpam.set(q.me._id, times);
@@ -400,6 +403,40 @@ app.get("/api/cy/me", auth, wrap(async (q, r) => {
   const me = await cyRole(q);
   r.json({ ...me, alerts: await col("cyalerts").find({ sentAt: { $gt: Date.now() - 600000 }, to: q.me._id }).toArray() });
 }));
+// ===== صفحات الأمن السيبراني الجديدة =====
+let cyWords = [], cyWatch = [];
+const cyRefresh = async () => { try { const c = (await col("cfg").findOne({ _id: "cyx" })) || {}; cyWords = c.words || []; cyWatch = c.watch || []; } catch (e) {} };
+setInterval(cyRefresh, 30000); setTimeout(cyRefresh, 5000);
+function cyExtra(name, raw) {
+  const t = cyNorm(raw);
+  if (cyWords.some(w => t.includes(cyNorm(w).trim()))) cyFlag(name, "كلمة محظورة", raw);
+  if (cyWatch.includes(name)) {
+    cyFlag(name, "مراقبة", raw);
+    col("users").find({ unit: "الأمن السيبراني" }).toArray().then(a => a.forEach(u => realPush(u._id, "👁️ نشاط مراقَب: " + name, String(raw).slice(0, 80)))).catch(() => {});
+  }
+}
+app.get("/api/cy/x", auth, wrap(async (q, r) => {
+  const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
+  await cyRefresh();
+  const muted = (await col("users").find({ muted: { $gt: Date.now() } }).toArray()).map(u => ({ id: u._id, name: u.name, until: u.muted }));
+  r.json({ words: cyWords, watch: cyWatch, muted, flags: await col("cyflags").find({}).sort({ at: -1 }).limit(1000).toArray() });
+}));
+app.post("/api/cy/x", express.json(), auth, wrap(async (q, r) => {
+  const me = await cyRole(q), { act, v, ids, mins } = q.body, word = String(v || "").trim().slice(0, 40);
+  if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
+  if (!/watch$/.test(act) && !me.lead) return r.status(403).json({ error: "للقائد والنائب فقط" });
+  const cfg = up => col("cfg").updateOne({ _id: "cyx" }, up, { upsert: true });
+  if (act === "addword" && cyNorm(word).trim().length > 1) await cfg({ $addToSet: { words: word } });
+  if (act === "delword") await cfg({ $pull: { words: word } });
+  if (act === "watch" || act === "unwatch") {
+    const names = (await col("users").find({ _id: { $in: (ids || []).map(String) } }).toArray()).map(u => u.name);
+    await cfg(act === "watch" ? { $addToSet: { watch: { $each: names } } } : { $pull: { watch: word } });
+  }
+  if (act === "mute" || act === "unmute") await col("users").updateMany({ _id: { $in: (ids || []).map(String) } }, { $set: { muted: act === "mute" ? Date.now() + Math.min(Number(mins) || 30, 10080) * 60000 : 0 } });
+  await col("cylog").insertOne({ by: q.me.name, what: "إجراء " + act + " " + word, at: Date.now() });
+  await cyRefresh(); r.json({ ok: 1 });
+}));
+
 app.get("/api/cy/data", auth, wrap(async (q, r) => {
   const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
   const all = (n, f = {}) => col(n).find(f).sort({ at: -1 }).limit(50).toArray();
@@ -1934,10 +1971,10 @@ function client() {
   }, 4000);
   // ===== تطبيق الأمن السيبراني =====
   Object.assign(G, { "الأمن السيبراني": "M12 2l8 3v6c0 6-4 9-8 11-4-2-8-5-8-11V5zM9 12l2 2 4-4", "بلاغ سيبراني": "M4 5h16v11H9l-5 4zM12 8v3M12 13.5v.1" });
-  let cyD, cyTab = "إنذار", cyMon = null, cyLeg = null, cyPeers = {}, cyTalk = false, cyMic = null, cyBusy = false, cyMember = false;
+  let cyD, cyTab = "إنذار", cyMon = null, cyLeg = null, cyPeers = {}, cyTalk = false, cyMic = null, cyBusy = false, cyMember = false, cyTk = 0, cyType = "الكل";
   const cyDo = b => api("cy/do", b);
   const cyRun = b => cyDo(b).then(() => { toast("تم ✅"); return cyLoad(); });
-  const CY_TABS = [["إنذار", "🚨"], ["الإنذارات", "📡"], ["الرسائل", "💬"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["بحث", "🔎"], ["المنسوبين", "👥"], ["اللوق", "📜"]];
+  const CY_TABS = [["إنذار", "🚨"], ["الإنذارات", "📡"], ["الرسائل", "💬"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["بحث", "🔎"], ["الإحصائيات", "📊"], ["الكلمات", "🚫"], ["العقوبات", "⛔"], ["المراقبة", "🕵️"], ["الأموال", "💰"], ["اللوق", "📜"]];
   const cyIn = "width:100%;box-sizing:border-box;padding:13px;border-radius:14px;border:1.5px solid #dbe4f3;background:#f7f9fd;color:#0f172a;font-size:16px;margin-top:6px;font-family:inherit";
   const cyGrad = "background:linear-gradient(135deg,#0b1f4d,#1d4ed8);color:#fff;border:1px solid #e8c36a";
   // فورم منبثق: text / area / select / people
@@ -2045,7 +2082,6 @@ function client() {
       if (!rows.length) cyCard("ما فيه رسائل");
     }
     if (cyTab === "الإنذارات") { if (!d.sent.length) cyCard("ما انرسل إنذار للحين"); d.sent.forEach(a => cyCard(`<b>🚨 ${esc(a.by)}</b>  <small>${when(a.sentAt)}</small>\n${esc(a.ar)}\n<b style="color:#15803d">✅ قرأه ${(a.seen || []).length} من ${a.to.length}</b>\n<small>${a.to.map(id => ((a.seen || []).includes(id) ? "✅ " : "⏳ ") + esc(name(id))).join("، ")}</small>`)); }
-    if (cyTab === "الرصد") d.flags.forEach(f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`));
     if (cyTab === "المكالمات") {
       if (cyMon) cyCard("🎧 تستمع الآن", [["فتح شاشة المكالمة", () => cyCallScreen((d.calls.find(c => c.cid === cyMon) || {}).name || "مكالمة")]]);
       d.calls.forEach(c => cyCard("📞 " + esc(c.name), [["استماع", async () => { cyStop(); try { cyMic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { return toast("اسمح بالمايك"); } cyMic.getTracks().forEach(t => t.enabled = false); await cyDo({ act: "listen", cid: c.cid }); cyMon = c.cid; cyCallScreen(c.name); }]]));
@@ -2069,9 +2105,34 @@ function client() {
       }]]));
       $("#cyq").oninput = e => rows.forEach(c => c.style.display = c.textContent.includes(e.target.value.trim()) ? "" : "none");
     }
-    if (cyTab === "المنسوبين") {
-      cyCard("دوامك", [["دخول / خروج", () => cyRun({ act: "duty" })]]);
-      d.users.filter(u => u.unit === "الأمن السيبراني").forEach(u => cyCard(`${u.duty ? "🟢" : "⚪"} ${esc(u.name)}\nقضايا منجزة: ${d.cases.filter(c => c.closedBy === u._id).length}`));
+    const CY_X = ["الكلمات", "الإحصائيات", "العقوبات", "المراقبة", "الأموال", "الرصد", "المكالمات"];
+    if (CY_X.includes(cyTab)) {
+      const at = cyTab, tk = ++cyTk;
+      api("cy/x").then(x => {
+        if (tk !== cyTk || cyTab !== at) return;
+        const act = async b => { try { await api("cy/x", b); toast("تم ✅"); cyDraw(); } catch (e) { toast(e.message); } };
+        const flag = f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`);
+        const top = (list, key) => Object.entries(list.reduce((m, f) => (m[f[key]] = (m[f[key]] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${esc(k)}: ${n}`).join("\n") || "لا يوجد";
+        if (at === "الكلمات") {
+          cyCard("الكلمات اللي ينرصد عليها زيادة", [["➕ إضافة كلمة", async () => { const v = await cySheet("كلمة محظورة", [["w", "الكلمة", "area"]], "إضافة"); if (v) act({ act: "addword", v: v.w }); }]]);
+          x.words.forEach(w => cyCard(esc(w), [["🗑️ حذف", () => act({ act: "delword", v: w })]]));
+        } else if (at === "الإحصائيات") {
+          cyCard(`دوامك · المناوبين: ${d.users.filter(u => u.unit === "الأمن السيبراني" && u.duty).length}`, [["دخول / خروج", () => cyRun({ act: "duty" })]]);
+          [["اليوم", 1], ["الأسبوع", 7]].forEach(([n, days]) => { const l = x.flags.filter(f => f.at > Date.now() - days * 86400000); cyCard(`<b>📊 ${n}: ${l.length} مخالفة</b>\n\n<b>أكثر المخالفين</b>\n${top(l, "name")}\n\n<b>أكثر الأنواع</b>\n${top(l, "type")}`); });
+        } else if (at === "العقوبات") {
+          cyCard("كتم من الرسائل والمنشورات", [["⛔ كتم لاعب", async () => { const v = await cySheet("كتم", [["to", "اللاعبين", "people", d.users], ["m", "المدة بالدقايق", "area"]], "كتم"); if (v) act({ act: "mute", ids: v.to, mins: v.m }); }]]);
+          x.muted.forEach(u => cyCard(`🔇 ${esc(u.name)}\n<small>لين ${when(u.until)}</small>`, [["فك الكتم", () => act({ act: "unmute", ids: [u.id] })]]));
+        } else if (at === "المراقبة") {
+          cyCard("أي رسالة منهم توصلكم بإشعار", [["👁️ إضافة للمراقبة", async () => { const v = await cySheet("مراقبة", [["to", "اللاعبين", "people", d.users]], "إضافة"); if (v) act({ act: "watch", ids: v.to }); }]]);
+          x.watch.forEach(n => cyCard(`👁️ ${esc(n)}`, [["إزالة", () => act({ act: "unwatch", v: n })]]));
+          x.flags.filter(f => f.type === "مراقبة").slice(0, 30).forEach(flag);
+        } else if (at === "الأموال") x.flags.filter(f => /حوال|قرض/.test(f.type)).slice(0, 80).forEach(flag);
+        else if (at === "المكالمات") x.flags.filter(f => f.type === "كلام مكالمة").slice(0, 30).forEach(flag);
+        else {
+          [...new Set(x.flags.map(f => f.type))].reduce((a, t, i) => (i % 3 ? a[a.length - 1].push(t) : a.push([t]), a), [["الكل"]]).forEach(g => cyCard("فلتر", g.map(t => [t, () => { cyType = t; cyDraw(); }])));
+          x.flags.filter(f => cyType === "الكل" || f.type === cyType).slice(0, 80).forEach(flag);
+        }
+      }).catch(e => toast(e.message));
     }
     if (cyTab === "اللوق") d.log.forEach(x => cyCard(`<b>${esc(x.by)}</b>\n${esc(x.what)} ${esc(name(x.target))}\n<small>${when(x.at)}</small>`));
   }
