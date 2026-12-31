@@ -249,6 +249,104 @@ app.post("/ph/cyflag", express.json(), (q, r) => {
   if (note) cyText(name, note);
   r.json({ ok: 1 });
 });
+// ===== مجلس فلاش: رومات الديسكورد حسب رتب العضو =====
+const DC_GUILD = process.env.DISCORD_GUILD_ID || "1497233353030766662", dcCache = new Map(), dcLast = new Map();
+async function dc(path, ms = 0, body) {
+  const hit = dcCache.get(path); if (!body && hit && Date.now() - hit.at < ms) return hit.v;
+  const res = await fetch("https://discord.com/api/v10" + path, { method: body ? "POST" : "GET", headers: { Authorization: "Bot " + process.env.DISCORD_BOT_TOKEN, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  if (!res.ok) { console.log("❌ مجلس:", res.status, path.split("/").slice(0, 3).join("/")); throw new Error("ديسكورد ما رد (" + res.status + ")"); }
+  const v = await res.json(); if (!body) { if (dcCache.size > 800) dcCache.clear(); dcCache.set(path, { v, at: Date.now() }); } return v;
+}
+async function dcView(uid) {
+  const g = "/guilds/" + DC_GUILD;
+  const [guild, chans, m] = await Promise.all([dc(g, 60000), dc(g + "/channels", 30000), dc(g + "/members/" + uid, 20000)]);
+  const mine = guild.roles.filter(x => x.id === DC_GUILD || m.roles.includes(x.id));
+  const base = mine.reduce((p, x) => p | BigInt(x.permissions), 0n), all = guild.owner_id === uid || (base & 8n) !== 0n;
+  const muted = Date.parse(m.communication_disabled_until || 0) > Date.now();
+  const perms = c => {
+    let p = base; const o = c.permission_overwrites || [];
+    const apply = list => { const deny = list.reduce((a, x) => a | BigInt(x.deny), 0n), allow = list.reduce((a, x) => a | BigInt(x.allow), 0n); p = (p & ~deny) | allow; };
+    apply(o.filter(x => x.id === DC_GUILD)); apply(o.filter(x => x.id !== DC_GUILD && m.roles.includes(x.id))); apply(o.filter(x => x.id === uid));
+    return p;
+  };
+  const rooms = chans.filter(c => c.type === 0 || c.type === 5).map(c => {
+    const p = all ? -1n : perms(c), cat = chans.find(x => x.id === c.parent_id);
+    return { id: c.id, name: c.name, news: c.type === 5, cat: cat ? cat.name : "عام", order: (cat ? cat.position + 1 : 0) * 1000 + c.position, view: (p & 1024n) !== 0n && (p & 65536n) !== 0n, send: !muted && (p & 2048n) !== 0n };
+  }).filter(c => c.view).sort((a, b) => a.order - b.order);
+  return { guild, chans, m, rooms, nick: m.nick || m.user.global_name || m.user.username, roles: mine.filter(x => x.id !== DC_GUILD).sort((a, b) => b.position - a.position).map(x => x.name) };
+}
+const dcRoute = f => async (q, r) => {
+  try {
+    if (!process.env.DISCORD_BOT_TOKEN) throw new Error("المجلس ما تفعل: ضيف DISCORD_BOT_TOKEN");
+    const v = await dcView(q.me.fuid), room = v.rooms.find(c => c.id === q.params.id);
+    if (q.params.id && !room) return r.status(403).json({ error: "ما تقدر تشوف هالروم" });
+    r.json(await f(q, v, room));
+  } catch (e) { r.status(502).json({ error: e.message }); }
+};
+app.get("/api/dc", auth, dcRoute((q, v) => ({ server: v.guild.name, nick: v.nick, roles: v.roles, rooms: v.rooms, guild: DC_GUILD })));
+app.get("/api/dc/:id", auth, dcRoute(async (q, v, room) => (await dc("/channels/" + room.id + "/messages?limit=40", 4000)).slice().reverse().map(x => ({
+  id: x.id, name: x.author.global_name || x.author.username, at: x.timestamp,
+  img: (x.attachments || []).filter(a => (a.content_type || "").startsWith("image/")).map(a => a.url)[0] || "",
+  text: (x.content || (x.embeds || []).map(e => [e.title, e.description].filter(Boolean).join("\n")).join("\n"))
+    .replace(/<@!?(\d+)>/g, (s, id) => "@" + ((x.mentions || []).find(u => u.id === id) || { username: "عضو" }).username)
+    .replace(/<@&(\d+)>/g, (s, id) => "@" + (v.guild.roles.find(o => o.id === id) || { name: "رتبة" }).name)
+    .replace(/<#(\d+)>/g, (s, id) => "#" + (v.rooms.find(o => o.id === id) || { name: "روم" }).name)
+}))));
+app.post("/api/dc/:id", express.json(), auth, dcRoute(async (q, v, room) => {
+  const text = String(q.body.text || "").trim().slice(0, 1000);
+  if (!room.send) throw new Error("ما عندك صلاحية تكتب هنا");
+  if (!text) throw new Error("اكتب شي");
+  if (Date.now() - (dcLast.get(q.me._id) || 0) < 2000) throw new Error("على مهلك");
+  dcLast.set(q.me._id, Date.now()); cyText(q.me.name, text);
+  let h = (await dc("/channels/" + room.id + "/webhooks", 600000)).find(x => x.token && x.name === "majlis");
+  if (!h) { h = await dc("/channels/" + room.id + "/webhooks", 0, { name: "majlis" }); dcCache.delete("/channels/" + room.id + "/webhooks"); }
+  const u = v.m.user;
+  await dc("/webhooks/" + h.id + "/" + h.token + "?wait=true", 0, { content: text, username: v.nick.slice(0, 80), avatar_url: u.avatar ? "https://cdn.discordapp.com/avatars/" + u.id + "/" + u.avatar + ".png" : undefined, allowed_mentions: { parse: [] } });
+  dcCache.delete("/channels/" + room.id + "/messages?limit=40");
+  return { ok: 1 };
+}));
+
+// ===== البريد وخدمات السيرفر =====
+const nid = () => crypto.randomBytes(6).toString("hex"), cut = (v, n) => String(v || "").trim().slice(0, n);
+const safe = f => async (q, r) => { try { r.json(await f(q)); } catch (e) { r.status(400).json({ error: e.message }); } };
+app.get("/api/mail", auth, safe(q => col("mail").find({ $or: [{ to: q.me._id }, { from: q.me._id }] }).sort({ at: -1 }).limit(100).toArray()));
+app.post("/api/mail", express.json(), auth, safe(async q => {
+  const u = await col("users").findOne({ _id: String(q.body.to) }), sub = cut(q.body.sub, 80), text = cut(q.body.text, 2000);
+  if (!u || !text) throw new Error("اختر المستلم واكتب الرسالة");
+  await col("mail").insertOne({ _id: nid(), from: q.me._id, fromName: q.me.name, to: u._id, toName: u.name, sub, text, star: [], trash: [], at: Date.now() });
+  cyText(q.me.name, sub + " " + text); realPush(u._id, "📧 " + q.me.name, sub || text.slice(0, 80)); return { ok: 1 };
+}));
+app.post("/api/mail/:id", express.json(), auth, safe(async q => {
+  const f = q.body.op === "star" ? "star" : "trash";
+  await col("mail").updateOne({ _id: q.params.id, $or: [{ to: q.me._id }, { from: q.me._id }] }, { [q.body.on ? "$addToSet" : "$pull"]: { [f]: q.me._id } }); return { ok: 1 };
+}));
+app.get("/api/srv", auth, safe(async q => {
+  const boss = await isBoss(q);
+  return { boss, items: await col("srv").find(boss ? {} : { $or: [{ uid: q.me._id }, { kind: { $in: ["trip", "poll"] } }] }).sort({ at: -1 }).limit(100).toArray() };
+}));
+app.post("/api/srv", express.json(), auth, safe(async q => {
+  const b = q.body, kind = String(b.kind), title = cut(b.title, 80), text = cut(b.text, 1000);
+  if (!["ticket", "apply", "trip", "poll"].includes(kind) || !title) throw new Error("اكمل البيانات");
+  if ((kind === "trip" || kind === "poll") && !await isBoss(q)) throw new Error("للإدارة فقط");
+  const opts = kind === "poll" ? text.split("\n").map(x => x.trim()).filter(Boolean).slice(0, 6) : [];
+  if (kind === "poll" && opts.length < 2) throw new Error("اكتب خيارين على الأقل، كل خيار بسطر");
+  await col("srv").insertOne({ _id: nid(), kind, title, text: kind === "poll" ? "" : text, opts, when: cut(b.when, 30), uid: q.me._id, name: q.me.name, status: "مفتوح", replies: [], join: [], votes: {}, at: Date.now() });
+  cyText(q.me.name, title + " " + text); return { ok: 1 };
+}));
+app.post("/api/srv/:id", express.json(), auth, safe(async q => {
+  const x = await col("srv").findOne({ _id: q.params.id }), boss = await isBoss(q), { op, val } = q.body;
+  if (!x) throw new Error("مو موجود");
+  const own = boss || x.uid === q.me._id; let up;
+  if (op === "reply" && own && cut(val, 500)) { up = { $push: { replies: { name: q.me.name, text: cut(val, 500) } } }; cyText(q.me.name, val); }
+  else if (op === "status" && boss) up = { $set: { status: cut(val, 20) } };
+  else if (op === "join" && x.kind === "trip") up = { $addToSet: { join: q.me._id } };
+  else if (op === "vote" && x.opts[val]) up = { $set: { ["votes." + q.me._id]: Number(val) } };
+  else throw new Error("ما تقدر");
+  await col("srv").updateOne({ _id: x._id }, up);
+  if (boss && x.uid !== q.me._id && (op === "reply" || op === "status")) realPush(x.uid, "📋 " + x.title, cut(val, 80));
+  return { ok: 1 };
+}));
+
 const cyRole = async q => { const f = await flashMe(q) || {}; return { lead: f.cy || "", member: !!f.cy || f.unit === "الأمن السيبراني" }; };
 app.post(["/api/ch/:ch", "/api/call", "/api/transfer"], auth, wrap2(async (q, r, next) => {
   const isCall = q.path === "/api/call";
@@ -1274,8 +1372,127 @@ function client() {
     watchCh("haraj", a => { if (!$("#hg")) return; ads = a.map(adOf); grid(); });
   }
   document.head.insertAdjacentHTML("beforeend", `<style>#call.on:after{content:"🔴 المكالمة مسجلة ومرصودة من الأمن السيبراني";font-size:12px;color:#fca5a5;text-align:center}#call.mini:after{display:none}</style>`);
+  // ===== مجلس فلاش =====
+  async function majlisApp(tab = "rooms") {
+    open("مجلس فلاش", `<div class="pg"><p class="dim">جاري التحميل...</p></div>${tabs([["rooms", "💬", "الرومات"], ["news", "📢", "الإعلانات"], ["dm", "✉️", "الخاص"], ["me", "👤", "حسابي"]], tab, "#8b93ff")}`);
+    bindTabs(t => majlisApp(t)); cur = null; clearInterval(timer);
+    const pg = $("#body .pg");
+    try {
+      if (tab === "dm") {
+        const list = await others(); if (!pg.isConnected) return;
+        pg.innerHTML = list.map((u, i) => `<button class="tag" data-u="${i}">👤 ${esc(u.name)}</button>`).join("") || "<p class='dim'>ما فيه أحد</p>";
+        pg.querySelectorAll("[data-u]").forEach(b => b.onclick = () => { const u = list[b.dataset.u]; feed(u.name, dm(u._id), true); });
+        return;
+      }
+      const d = await api("dc"); if (!pg.isConnected) return;
+      const head = `<div class="xhead" style="background:linear-gradient(135deg,#5865f2,#23264f)"><div><b>${esc(d.server)}</b><br><small>${esc(d.nick)}</small></div></div>`;
+      if (tab === "me") { pg.innerHTML = head + "<h3>رتبك</h3>" + (d.roles.map(x => `<div class="card">🏷️ ${esc(x)}</div>`).join("") || "<p class='dim'>ما عندك رتب</p>"); return; }
+      let cat = "";
+      pg.innerHTML = head + (d.rooms.filter(c => tab !== "news" || c.news).map(c => `${c.cat !== cat ? `<h4 class="dim">${esc(cat = c.cat)}</h4>` : ""}<button class="tag" data-r="${c.id}">${c.news ? "📢" : "#"} ${esc(c.name)}${c.send ? "" : " 🔒"}</button>`).join("") || "<p class='dim'>ما فيه رومات</p>");
+      pg.querySelectorAll("[data-r]").forEach(b => b.onclick = () => roomView(d, d.rooms.find(c => c.id === b.dataset.r), tab));
+    } catch (e) { pg.innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
+  }
+  function roomView(d, room, back) {
+    open("مجلس فلاش", `<div class="pg"><button id="mb">‹ رجوع</button> <b># ${esc(room.name)}</b> <a style="color:#8b93ff;float:left" target="_blank" href="https://discord.com/channels/${d.guild}/${room.id}">افتح في ديسكورد ↗</a><div id="ml"></div></div>${room.send ? '<div class="composer"><input id="mi" maxlength="1000" placeholder="اكتب رسالة..."><button id="ms">➤</button></div>' : "<p class='dim'>🔒 للقراءة فقط</p>"}`);
+    const box = $("#ml"); let last = "";
+    const load = async () => {
+      try {
+        const a = await api("dc/" + room.id), sig = a.map(x => x.id + x.text).join(); if (!box.isConnected || sig === last) return; last = sig;
+        box.innerHTML = a.map(x => `<div class="tw"><i class="av">${esc(x.name[0])}</i><div><b>${esc(x.name)}</b> <small>${t12(new Date(x.at))}</small><p style="white-space:pre-wrap">${esc(x.text)}</p>${x.img ? `<img src="${esc(x.img)}">` : ""}</div></div>`).join("") || "<p class='dim'>ما فيه رسائل</p>";
+        $("#body").scrollTop = 1e9;
+      } catch (e) { toast(e.message); }
+    };
+    $("#mb").onclick = () => majlisApp(back);
+    if ($("#ms")) $("#ms").onclick = async () => { const i = $("#mi"), text = i.value.trim(); if (!text) return; i.value = ""; try { await api("dc/" + room.id, { text }); load(); } catch (e) { i.value = text; toast(e.message); } };
+    cur = null; clearInterval(timer); timer = setInterval(load, 5000); load();
+  }
+
+  // ===== المتصفح والبحث والبريد والاختصارات والخدمات =====
+  const ls = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)) || []; localStorage.setItem(k, JSON.stringify(v)); } catch (e) { return []; } };
+  const pageOf = (name, list, tab, color, go) => { open(name, `<div class="pg"></div>${tabs(list, tab, color)}`); bindTabs(go); cur = null; clearInterval(timer); return $("#body .pg"); };
+  const rows = (a, f) => a.map(f).join("") || "<p class='dim'>فاضي</p>";
+  const bindData = (pg, attr, fn) => pg.querySelectorAll(`[data-${attr}]`).forEach(e => e.onclick = () => fn(e.dataset[attr]));
+  const link = s => /^https?:\/\//i.test(s) ? s : /^\S+\.\S{2,}$/.test(s) ? "https://" + s : "https://www.google.com/search?q=" + encodeURIComponent(s);
+  const visit = s => { const u = link(s.trim()); ls("br_h", [u, ...ls("br_h")].slice(0, 40)); window.open(u, "_blank"); };
+
+  function browserApp(tab = "home") {
+    const pg = pageOf("متصفح فلاش", [["home", "🧭", "الرئيسية"], ["fav", "⭐", "المفضلة"], ["his", "🕘", "السجل"], ["set", "⚙️", "الإعدادات"]], tab, "#38bdf8", browserApp);
+    if (tab === "set") { pg.innerHTML = `<button class="wide" id="bc">مسح السجل</button><button class="wide" id="bf">مسح المفضلة</button>`; $("#bc").onclick = () => { ls("br_h", []); toast("انمسح"); }; $("#bf").onclick = () => { ls("br_f", []); toast("انمسحت"); }; return; }
+    const sites = tab === "fav" ? ls("br_f") : tab === "his" ? ls("br_h") : ["google.com", "youtube.com", "x.com", "instagram.com", "tiktok.com", "discord.com"];
+    pg.innerHTML = `<input id="bu" placeholder="ابحث أو اكتب رابط"><button class="wide" id="bg">اذهب</button><button class="wide" id="bs">⭐ حفظ بالمفضلة</button>${rows(sites, u => `<button class="tag" data-u="${esc(u)}" dir="ltr">${esc(u)}</button>`)}`;
+    $("#bg").onclick = () => $("#bu").value.trim() && visit($("#bu").value);
+    $("#bs").onclick = () => { const v = $("#bu").value.trim(); if (!v) return toast("اكتب رابط"); ls("br_f", [...new Set([link(v), ...ls("br_f")])]); toast("انحفظ ⭐"); };
+    bindData(pg, "u", visit);
+  }
+
+  async function searchApp(tab = "all", q = "") {
+    const pg = pageOf("بحث فلاش", [["all", "🔎", "البحث"], ["img", "🖼️", "صور"], ["news", "🔥", "الأخبار"], ["his", "🕘", "سجلي"]], tab, "#facc15", t => searchApp(t));
+    if (tab === "his") { pg.innerHTML = rows(ls("sr_h"), s => `<button class="tag" data-s="${esc(s)}">${esc(s)}</button>`); return bindData(pg, "s", s => searchApp("all", s)); }
+    pg.innerHTML = `<input id="sq" placeholder="بحث فلاش" value="${esc(q)}"><div id="sr"></div>`;
+    const [x, h] = await Promise.all([api("ch/x"), api("ch/haraj")]).catch(() => [[], []]); if (!pg.isConnected) return;
+    const all = [...x.map(a => ({ ...a, src: "إكس" })), ...h.map(a => ({ ...a, src: "حراج", text: a.text.replace("§h\n", "") }))].sort((a, b) => new Date(b.at) - new Date(a.at));
+    const draw = () => { const s = $("#sq").value.trim(); $("#sr").innerHTML = (s ? `<button class="wide" id="gg">ابحث في قوقل ↗</button>` : "") + rows(all.filter(a => (tab !== "img" || a.img) && (tab === "news" || tab === "img" || s) && (a.text + a.name).includes(s)).slice(0, 30), a => `<div class="tw"><div><small>${a.src} • ${esc(a.name)}</small><p>${esc(a.text)}</p>${a.img ? `<img src="${esc(a.img)}">` : ""}</div></div>`); if ($("#gg")) $("#gg").onclick = () => visit(s); };
+    $("#sq").oninput = draw;
+    $("#sq").onchange = () => { const s = $("#sq").value.trim(); if (s) ls("sr_h", [...new Set([s, ...ls("sr_h")])].slice(0, 30)); };
+    draw();
+  }
+
+  async function mailApp(tab = "in") {
+    const pg = pageOf("بريد فلاش", [["in", "📥", "الوارد"], ["star", "⭐", "المميز"], ["sent", "📤", "المرسل"], ["new", "✏️", "جديد"], ["trash", "🗑️", "المهملات"]], tab, "#f87171", mailApp);
+    try {
+      if (tab === "new") {
+        const users = await others(), d = ls("ml_d"); if (!pg.isConnected) return;
+        pg.innerHTML = `<select id="mt">${users.map(u => `<option value="${u._id}">${esc(u.name)}</option>`).join("")}</select><input id="ms1" placeholder="الموضوع" value="${esc(d[0] || "")}"><textarea id="mx" rows="6" placeholder="الرسالة (المسودة تنحفظ)">${esc(d[1] || "")}</textarea><button class="wide" id="mg">إرسال</button>`;
+        pg.oninput = () => ls("ml_d", [$("#ms1").value, $("#mx").value]);
+        $("#mg").onclick = async () => { try { await api("mail", { to: $("#mt").value, sub: $("#ms1").value, text: $("#mx").value }); ls("ml_d", []); mailApp("sent"); } catch (e) { toast(e.message); } };
+        return;
+      }
+      const all = await api("mail"); if (!pg.isConnected) return;
+      const a = all.filter(m => tab === "trash" ? m.trash.includes(me._id) : !m.trash.includes(me._id) && (tab === "in" ? m.to === me._id : tab === "sent" ? m.from === me._id : m.star.includes(me._id)));
+      pg.innerHTML = rows(a, m => `<div class="card"><b>${esc(tab === "sent" ? "إلى " + m.toName : m.fromName)}</b> <small>${t12(new Date(m.at))}</small><br><b>${esc(m.sub)}</b><p style="white-space:pre-wrap">${esc(m.text)}</p><button data-star="${m._id}">${m.star.includes(me._id) ? "★" : "☆"}</button> <button data-del="${m._id}">${tab === "trash" ? "↩️ استرجاع" : "🗑️"}</button></div>`);
+      const act = async (id, op, val) => { await api("mail/" + id, { op, on: val }); mailApp(tab); };
+      bindData(pg, "star", id => act(id, "star", !all.find(m => m._id === id).star.includes(me._id)));
+      bindData(pg, "del", id => act(id, "trash", tab !== "trash"));
+    } catch (e) { toast(e.message); }
+  }
+
+  const runCut = c => c.type === "url" ? visit(c.value) : navigator.clipboard.writeText(c.value).then(() => toast("انتسخ: " + c.name)).catch(() => toast(c.value));
+  setInterval(() => { const n = new Date(), hm = String(n.getHours()).padStart(2, "0") + ":" + String(n.getMinutes()).padStart(2, "0"); ls("sc").filter(c => c.time === hm).forEach(c => toast("⚡ وقت: " + c.name)); }, 60000);
+  function shortcutsApp(tab = "mine") {
+    const pg = pageOf("اختصارات فلاش", [["mine", "⚡", "اختصاراتي"], ["gal", "🗂️", "المعرض"], ["new", "➕", "إنشاء"], ["auto", "⏰", "أتمتة"]], tab, "#c084fc", shortcutsApp);
+    const mine = ls("sc"), gal = [{ name: "فتح يوتيوب", type: "url", value: "youtube.com" }, { name: "فتح ديسكورد", type: "url", value: "discord.com" }, { name: "السلام", type: "text", value: "السلام عليكم ورحمة الله" }, { name: "في الطريق", type: "text", value: "أنا في الطريق" }];
+    if (tab === "new") {
+      pg.innerHTML = `<input id="cn" placeholder="اسم الاختصار"><select id="ct"><option value="text">نسخ نص</option><option value="url">فتح رابط</option></select><input id="cv" placeholder="النص أو الرابط"><label>تنبيه يومي (اختياري)</label><input id="cm" type="time"><button class="wide" id="cs">حفظ</button>`;
+      $("#cs").onclick = () => { const c = { name: $("#cn").value.trim(), type: $("#ct").value, value: $("#cv").value.trim(), time: $("#cm").value }; if (!c.name || !c.value) return toast("اكمل البيانات"); ls("sc", [...mine, c]); shortcutsApp(); };
+      return;
+    }
+    const list = tab === "gal" ? gal : tab === "auto" ? mine.filter(c => c.time) : mine;
+    pg.innerHTML = rows(list, (c, i) => `<div class="card"><b>${esc(c.name)}</b> <small>${esc(c.time || "")}</small><br><button data-run="${i}">▶ تشغيل</button> <button data-x="${i}">${tab === "gal" ? "➕ أضف" : "🗑️ حذف"}</button></div>`);
+    bindData(pg, "run", i => runCut(list[i]));
+    bindData(pg, "x", i => { ls("sc", tab === "gal" ? [...mine, list[i]] : mine.filter(c => JSON.stringify(c) !== JSON.stringify(list[i]))); tab === "gal" ? toast("انضاف") : shortcutsApp(tab); });
+  }
+
+  async function servicesApp(tab = "ticket") {
+    const pg = pageOf("خدمات السيرفر", [["ticket", "🎫", "التذاكر"], ["apply", "📝", "التقديمات"], ["trip", "🚗", "الرحلات"], ["poll", "📊", "التصويت"]], tab, "#4ade80", servicesApp);
+    try {
+      const { boss, items } = await api("srv"); if (!pg.isConnected) return;
+      const make = boss || tab === "ticket" || tab === "apply";
+      pg.innerHTML = (make ? `<input id="vt" placeholder="${tab === "apply" ? "الوظيفة (شرطة، إسعاف...)" : "العنوان"}">${tab === "trip" ? '<input id="vw" type="datetime-local">' : ""}<textarea id="vx" rows="3" placeholder="${tab === "poll" ? "كل خيار بسطر" : "التفاصيل"}"></textarea><button class="wide" id="vs">إرسال</button>` : "") + rows(items.filter(x => x.kind === tab), x => {
+        const left = x.when ? Math.ceil((new Date(x.when) - Date.now()) / 3600000) : 0;
+        const body = tab === "trip" ? `<p>⏰ ${esc(x.when.replace("T", " "))} ${left > 0 ? "• باقي " + left + " ساعة" : ""}</p><button data-join="${x._id}">✋ بحضر (${x.join.length})</button>` : tab === "poll" ? x.opts.map((o, i) => `<button class="tag" data-vote="${x._id}:${i}">${x.votes[me._id] === i ? "✅ " : ""}${esc(o)} (${Object.values(x.votes).filter(v => v === i).length})</button>`).join("") : `<small>${esc(x.name)} • ${esc(x.status)}</small>${x.replies.map(p => `<p>↩️ <b>${esc(p.name)}:</b> ${esc(p.text)}</p>`).join("")}<input data-in="${x._id}" placeholder="رد..."><button data-rep="${x._id}">إرسال الرد</button>${boss ? ["مقبول", "مرفوض", "مغلق"].map(s => ` <button data-st="${x._id}:${s}">${s}</button>`).join("") : ""}`;
+        return `<div class="card"><b>${esc(x.title)}</b><p>${esc(x.text)}</p>${body}</div>`;
+      });
+      const send = async (path, data) => { try { await api(path, data); servicesApp(tab); } catch (e) { toast(e.message); } };
+      if (make) $("#vs").onclick = () => send("srv", { kind: tab, title: $("#vt").value, text: $("#vx").value, when: $("#vw") ? $("#vw").value : "" });
+      bindData(pg, "join", id => send("srv/" + id, { op: "join" }));
+      bindData(pg, "vote", v => { const [id, i] = v.split(":"); send("srv/" + id, { op: "vote", val: +i }); });
+      bindData(pg, "rep", id => send("srv/" + id, { op: "reply", val: pg.querySelector(`[data-in="${id}"]`).value }));
+      bindData(pg, "st", v => { const [id, s] = v.split(":"); send("srv/" + id, { op: "status", val: s }); });
+    } catch (e) { toast(e.message); }
+  }
+
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
-  const EXTRA = [["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
+  const EXTRA = [["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["خدمات السيرفر", "", "#22c55e", () => servicesApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
   Object.assign(G, { "فلاش أركا": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
   const best = (k, v) => { const b = Math.max(+pref("hs_" + k, 0), v || 0); localStorage.setItem("p_hs_" + k, b); return b; };
