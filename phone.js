@@ -312,6 +312,29 @@ app.post("/api/dc/:id", express.json(), auth, dcRoute(async (q, v, room) => {
 // ===== البريد وخدمات السيرفر =====
 const nid = () => crypto.randomBytes(6).toString("hex"), cut = (v, n) => String(v || "").trim().slice(0, n);
 const safe = f => async (q, r) => { try { r.json(await f(q)); } catch (e) { r.status(400).json({ error: e.message }); } };
+app.get("/api/mailbox", auth, safe(async q => ({ email: q.me.email || "", verified: q.me.verified || [] })));
+app.post("/api/mailbox", express.json(), auth, safe(async q => {
+  const name = cut(q.body.name, 20).toLowerCase(), email = name + "@flash.mail";
+  if (q.me.email) return { email: q.me.email };
+  if (!/^[a-z0-9._]{3,20}$/.test(name)) throw new Error("الاسم بالإنجليزي من 3 إلى 20 حرف");
+  if (await col("users").findOne({ email })) throw new Error("الإيميل محجوز");
+  await col("users").updateOne({ _id: q.me._id }, { $set: { email } }); return { email };
+}));
+app.post("/api/otp", express.json(), auth, safe(async q => {
+  const name = cut(q.body.app, 20);
+  if (!q.me.email || cut(q.body.email, 60).toLowerCase() !== q.me.email) throw new Error("اكتب نفس الإيميل المسجل في بريد فلاش");
+  if (q.me.otp && Date.now() - q.me.otp.at < 20000) throw new Error("انتظر شوي قبل تطلب رمز ثاني");
+  const code = String(crypto.randomInt(1000, 10000)), text = "رمز التحقق لتطبيق " + name + ": " + code;
+  await col("users").updateOne({ _id: q.me._id }, { $set: { otp: { app: name, code, at: Date.now(), tries: 0 } } });
+  await col("mail").insertOne({ _id: nid(), from: "system", fromName: "بريد فلاش", to: q.me._id, toName: q.me.name, sub: "رمز التحقق", text, star: [], trash: [], at: Date.now() });
+  realPush(q.me._id, "📧 بريد فلاش", text); return { code };
+}));
+app.post("/api/otp/check", express.json(), auth, safe(async q => {
+  const o = q.me.otp;
+  if (!o || Date.now() - o.at > 300000 || o.tries >= 5) throw new Error("الرمز انتهى، اطلب رمز جديد");
+  if (String(q.body.code) !== o.code) { await col("users").updateOne({ _id: q.me._id }, { $inc: { "otp.tries": 1 } }); throw new Error("الرمز غلط"); }
+  await col("users").updateOne({ _id: q.me._id }, { $addToSet: { verified: o.app }, $unset: { otp: 1 } }); return { ok: 1 };
+}));
 app.get("/api/mail", auth, safe(q => col("mail").find({ $or: [{ to: q.me._id }, { from: q.me._id }] }).sort({ at: -1 }).limit(100).toArray()));
 app.post("/api/mail", express.json(), auth, safe(async q => {
   const u = await col("users").findOne({ _id: String(q.body.to) }), sub = cut(q.body.sub, 80), text = cut(q.body.text, 2000);
@@ -1068,7 +1091,7 @@ function client() {
     } catch (e) {}
     reBusy = false;
   }, 2500);
-  const alerts = []; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(30); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
+  const alerts = (() => { try { return JSON.parse(localStorage.getItem("p_alerts") || "[]").map(a => ({ ...a, at: new Date(a.at) })); } catch (e) { return []; } })(); const saveN = () => { try { localStorage.setItem("p_alerts", JSON.stringify(alerts)); } catch (e) {} }; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
     if (e.t === "call") return poll();
     if (e.t === "sync") return sync();
@@ -1083,8 +1106,13 @@ function client() {
   function showNotes() {
     pane.innerHTML = `<h2>الإشعارات</h2>${alerts.map((n, i) => `<div class="nt" data-i="${i}"><b>${esc(n.title)}</b><p>${esc(n.text)}</p><small>${t12(n.at)}</small></div>`).join("") || "<p class='nt'>ما فيه إشعارات</p>"}<button id="ncl">مسح الكل</button><button id="px">إغلاق</button>`;
     pane.className = "on";
-    pane.querySelectorAll("[data-i]").forEach(e => e.onclick = () => { const n = alerts[e.dataset.i]; hide(); if (n.go) n.go(); });
-    $("#ncl").onclick = () => { alerts.length = 0; showNotes(); }; $("#px").onclick = hide;
+    pane.querySelectorAll("[data-i]").forEach(e => {
+      let x = null, dx = 0; e.style.touchAction = "pan-y";
+      e.onpointerdown = v => { x = v.clientX; dx = 0; e.setPointerCapture(v.pointerId); };
+      e.onpointermove = v => { if (x === null) return; dx = Math.max(0, v.clientX - x); e.style.transform = `translateX(${dx}px)`; e.style.opacity = 1 - dx / 300; };
+      e.onpointerup = e.onpointercancel = v => { if (x === null) return; x = null; if (dx > 80) { alerts.splice(e.dataset.i, 1); saveN(); return showNotes(); } e.style.transform = e.style.opacity = ""; const n = alerts[e.dataset.i]; if (dx < 8 && v.type === "pointerup" && n.go) { hide(); n.go(); } };
+    });
+    $("#ncl").onclick = () => { alerts.length = 0; saveN(); showNotes(); }; $("#px").onclick = hide;
   }
   function control() {
     const muted = pref("mute", "0") === "1";
@@ -1418,6 +1446,12 @@ function client() {
   async function mailApp(tab = "in") {
     const pg = pageOf("بريد فلاش", [["in", "📥", "الوارد"], ["star", "⭐", "المميز"], ["sent", "📤", "المرسل"], ["new", "✏️", "جديد"], ["trash", "🗑️", "المهملات"]], tab, "#f87171", mailApp);
     try {
+      const box = await api("mailbox"); if (!pg.isConnected) return;
+      if (!box.email) {
+        pg.innerHTML = `<div class="hjhero" style="background:linear-gradient(135deg,#f87171,#7f1d1d)">📧 لازم تسوي بريد إلكتروني<small>بريد وهمي للعبة فقط، ما يحتاج معلوماتك الحقيقية</small></div><input id="mn" dir="ltr" autocapitalize="off" placeholder="اسم البريد (بالإنجليزي)"><p class="dim" dir="ltr">@flash.mail</p><button class="wide" id="mk">إنشاء البريد</button>`;
+        $("#mk").onclick = async () => { try { const r = await api("mailbox", { name: $("#mn").value.trim() }); toast("بريدك: " + r.email); mailApp(); } catch (e) { toast(e.message); } };
+        return;
+      }
       if (tab === "new") {
         const users = await others(), d = ls("ml_d"); if (!pg.isConnected) return;
         pg.innerHTML = `<select id="mt">${users.map(u => `<option value="${u._id}">${esc(u.name)}</option>`).join("")}</select><input id="ms1" placeholder="الموضوع" value="${esc(d[0] || "")}"><textarea id="mx" rows="6" placeholder="الرسالة (المسودة تنحفظ)">${esc(d[1] || "")}</textarea><button class="wide" id="mg">إرسال</button>`;
@@ -1463,6 +1497,24 @@ function client() {
 #win .tw{background:#ffffff0b;border:1px solid #ffffff14;border-radius:22px;padding:14px;margin-bottom:10px}
 #win .tabnav{background:#15161fee;backdrop-filter:blur(18px);border:1px solid #ffffff1f;border-radius:28px;margin:10px 0 -4px;bottom:0;box-shadow:0 10px 30px #000a}#win .tabnav button{border-radius:20px;border:0;color:#9ca3af}#win .tabnav .on{background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c)}
 #win .xhead,#win .hjhero{border-radius:26px;box-shadow:0 14px 30px #0008;margin-bottom:14px}</style>`);
+  const GATED = ["يوتيوب", "سناب", "شناب", "تيك توك", "إكس", "حراج"];
+  function splash(a) {
+    const o = document.createElement("div"); o.className = "splash"; o.innerHTML = `<span class="app">${icon(a)}</span><b>${esc(label(a[0]))}</b>`;
+    $("#phone").appendChild(o); setTimeout(() => o.remove(), 1100);
+  }
+  async function launch(a) {
+    const g = GATED.find(n => a[0].includes(n));
+    if (g) { try { const m = await api("mailbox"); if (!m.verified.includes(g)) { splash(a); return gate(a, g, m.email); } } catch (e) { return toast(e.message); } }
+    splash(a); run(a);
+  }
+  function gate(a, g, email) {
+    open("تسجيل الدخول", `<div class="hjhero">🔐 ${esc(label(a[0]))}<small>${email ? "ادخل ببريدك المسجل في بريد فلاش" : "لازم تسوي بريد إلكتروني أول"}</small></div>${email ? '<input id="ge" dir="ltr" autocapitalize="off" placeholder="name@flash.mail"><button class="wide" id="gs">أرسل رمز التحقق</button><input id="gc" inputmode="numeric" maxlength="4" placeholder="الرمز (4 أرقام)"><button class="wide" id="go">دخول</button>' : '<button class="wide" id="gm">فتح بريد فلاش</button>'}`);
+    cur = null; clearInterval(timer);
+    if (!email) return ($("#gm").onclick = () => mailApp());
+    $("#gs").onclick = async () => { try { const r = await api("otp", { app: g, email: $("#ge").value.trim() }); notify("📧 بريد فلاش", "رمز التحقق: " + r.code, () => mailApp()); } catch (e) { toast(e.message); } };
+    $("#go").onclick = async () => { try { await api("otp/check", { code: $("#gc").value.trim() }); launch(a); } catch (e) { toast(e.message); } };
+  }
+  document.head.insertAdjacentHTML("beforeend", `<style>.splash{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#05070f;color:#fff;font-size:22px;border-radius:inherit;animation:spl 1.1s forwards}.splash .app i{width:110px;height:110px;border-radius:28px;display:grid;place-items:center;background:var(--c)}.splash svg{width:60px;height:60px;fill:none;stroke:#fff;stroke-width:1.6}@keyframes spl{75%{opacity:1}to{opacity:0;transform:scale(1.08);pointer-events:none}}</style>`);
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
@@ -1731,7 +1783,7 @@ function client() {
       e.onpointerdown = v => { held = false; x = v.clientX; y = v.clientY; if (!(list[i][0] in loading)) t = setTimeout(() => { held = true; if (navigator.vibrate) navigator.vibrate(30); appMenu(list[i]); }, 500); };
       e.onpointermove = v => { if (Math.abs(v.clientX - x) + Math.abs(v.clientY - y) > 12) stopHold(); };
       e.onpointerup = e.onpointercancel = e.onpointerleave = stopHold;
-      e.onclick = () => { if (!held) run(list[i]); };
+      e.onclick = () => { if (!held) launch(list[i]); };
     });
   };
   function home() {
@@ -2027,6 +2079,7 @@ function client() {
   const cyWav = (() => { const R = 16000, n = R, b = new Uint8Array(44 + n), v = new DataView(b.buffer), s = (o, t) => [...t].forEach((c, i) => b[o + i] = c.charCodeAt(0)); s(0, "RIFF"); v.setUint32(4, 36 + n, true); s(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, R, true); v.setUint32(28, R, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); s(36, "data"); v.setUint32(40, n, true); for (let i = 0; i < n; i++) { let y = 0; [1047, 1319, 1568].forEach((f, k) => { const t = i / R - k * .13; if (t >= 0) y += Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 7) * Math.min(1, t * 300); }); b[44 + i] = 128 + 60 * Math.max(-2, Math.min(2, y)); } return new Audio(URL.createObjectURL(new Blob([b], { type: "audio/wav" }))); })();
   document.addEventListener("click", () => { cyWav.muted = true; cyWav.play().then(() => { cyWav.pause(); cyWav.currentTime = 0; cyWav.muted = false; }).catch(() => cyWav.muted = false); }, { once: true });
   function cyBanner(a) {
+    alerts.unshift({ title: "⚠️ تحذير الأمن السيبراني", text: a.ar, at: new Date(a.sentAt) }); saveN();
     // يطلعه من الكتابة ومن اللعبة
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     if (document.querySelector("#win.on canvas.game")) { close(); $("#body").innerHTML = ""; }
