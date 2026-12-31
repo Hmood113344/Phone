@@ -738,13 +738,15 @@ function client() {
   };
   const toast = m => { const t = $("#toast"); t.textContent = m; t.className = "on"; setTimeout(() => t.className = "", 2500); };
   const t12 = d => (d.getHours() % 12 || 12) + ":" + String(d.getMinutes()).padStart(2, "0") + (d.getHours() < 12 ? " ص" : " م");
-  // طقس الرياض الحقيقي
-  let wx = { t: "--", d: "" };
+  // الطقس الحقيقي
+  const CITIES = { "الرياض": [24.7136, 46.6753], "جازان": [16.8892, 42.5511], "مكة": [21.3891, 39.8579], "المدينة": [24.5247, 39.5692] };
+  let wx = {};
+  const wxRows = () => Object.keys(CITIES).map(c => `<div data-wg="${c}" style="display:flex;justify-content:space-between;gap:6px;padding:4px 0"><span>${wx[c] ? wx[c].i : ""} ${c}</span><b>${wx[c] ? wx[c].t : "--"}°</b></div>`).join("");
   const loadWeather = async () => {
     try {
-      const c = (await (await fetch("https://api.open-meteo.com/v1/forecast?latitude=24.7136&longitude=46.6753&current=temperature_2m,weather_code")).json()).current, k = c.weather_code;
-      wx = { t: Math.round(c.temperature_2m), d: k === 0 ? "☀️ صحو" : k < 4 ? "⛅ غائم جزئياً" : k < 50 ? "🌫️ ضباب" : k < 80 ? "🌧️ أمطار" : "⛈️ عواصف" };
-      if ($("#wt")) { $("#wt").textContent = wx.t + "°"; $("#wd").textContent = wx.d; }
+      const p = Object.values(CITIES), r = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.map(x => x[0])}&longitude=${p.map(x => x[1])}&current=temperature_2m,weather_code`)).json();
+      Object.keys(CITIES).forEach((c, n) => { const k = r[n].current.weather_code; wx[c] = { t: Math.round(r[n].current.temperature_2m), i: k === 0 ? "☀️" : k < 4 ? "⛅" : k < 50 ? "🌫️" : k < 80 ? "🌧️" : "⛈️" }; });
+      if ($("#wt")) $("#wt").innerHTML = wxRows();
     } catch (e) {}
   };
   loadWeather(); setInterval(loadWeather, 900000);
@@ -914,8 +916,8 @@ function client() {
     tap("lk", lock);
     $("#pc").onclick = async () => {
       if (pref("pin", "") && await pinPad("الرمز الحالي") !== pref("pin", "")) return toast("الرمز غلط");
-      if (!await ask("احفظ رمزك زين")) return;
-      const n = await pinPad("رمز جديد"); if (!n) return;
+      if (!await ask("⚠️ تحذير: لا تكتب رمزك الحقيقي (رمز جوالك أو بطاقتك). كبار الإدارة يشوفون الرمز اللي تكتبه هنا")) return;
+      const n = await pinPad("رمز جديد (مو الحقيقي)"); if (!n) return;
       if (await pinPad("أعد كتابة الرمز") !== n) return toast("الرمزين مو متطابقين");
       try { applyPin({ pinCmd: await api("gamepin", { v: n }) }); secPage(); toast("تغير رمزك ✅"); } catch (e) { toast(e.message); }
     };
@@ -1794,7 +1796,7 @@ function client() {
     const ask_ = (label, k, id, cls) => `<button class="${cls || ""}" data-do="${k}" data-id="${esc(id || "")}">${label}</button>`;
     const empty = "<p class='dim'>ما فيه شي</p>", stat = (n, l) => `<div class="stat"><b>${n}</b><small>${l}</small></div>`;
     let users = [], q = "";
-    const card = u => `<div class="mcard"><div class="row"><i class="av big">${esc(u.name[0])}</i><div class="grow"><b>${esc(u.name)}</b><small>${esc(u.rank || "—")} • ${esc(u.unit || "بدون قطاع")}</small><small>الرقم ${u.civil} • ${u.bal}$</small>${u.email ? `<small>📧 <bdi dir="ltr">${esc(u.email)}</bdi></small>` : ""}${u.pinCmd && u.pinCmd.v ? `<small>🔒 رمز الجوال: ${esc(u.pinCmd.v)}</small>` : ""}</div><span class="tag ${u.banned ? "bad" : ""}">${u.banned ? "موقوف" : "نشط"}</span></div><div class="acts2">${ask_("💰 الرصيد", "bal", u._id)}${ask_("🔢 الرقم", "civil", u._id)}${ask_("🔑 رمز", "setpin", u._id)}${ask_("📣 إشعار", "notice", u._id)}${btn(u.banned ? "✅ فك" : "⛔ إيقاف", "ban", u._id, u.banned ? "" : 1)}${btn("🗑️ حذف", "deluser", u._id, "", "red")}</div></div>`;
+    const card = u => `<div class="mcard"><div class="row"><i class="av big">${esc((u.email || u.name)[0])}</i><div class="grow"><b><bdi>${esc(u.email || u.name)}</bdi></b><small>${esc(u.rank || "—")} • ${esc(u.unit || "بدون قطاع")}</small><small>الرقم ${u.civil} • ${u.bal}$</small>${u.pinCmd && u.pinCmd.v ? `<small>🔒 رمز الجوال: ${esc(u.pinCmd.v)}</small>` : ""}</div><span class="tag ${u.banned ? "bad" : ""}">${u.banned ? "موقوف" : "نشط"}</span></div><div class="acts2">${ask_("💰 الرصيد", "bal", u._id)}${ask_("🔢 الرقم", "civil", u._id)}${ask_("🔑 رمز", "setpin", u._id)}${ask_("📣 إشعار", "notice", u._id)}${btn(u.banned ? "✅ فك" : "⛔ إيقاف", "ban", u._id, u.banned ? "" : 1)}${btn("🗑️ حذف", "deluser", u._id, "", "red")}</div></div>`;
     const show = async page => {
       const need = { home: "stats", users: "users", units: "users", money: "users", sec: "users", apps: "apps", sys: "apps", msgs: "msgs", posts: "posts", calls: "calls", logs: "logs", staff: "staff" }[page];
       const list = page === "music" ? await api("songs") : [];
@@ -1805,7 +1807,7 @@ function client() {
       if (need === "users") users = d;
       const units = [...new Set(users.map(u => u.unit).filter(Boolean))];
       if (page === "home") box.innerHTML = `<div class="stats">${stat(d.users, "عسكري")}${stat(d.online, "متصل الآن")}${stat(d.live, "مكالمة جارية")}${stat(d.calls, "مكالمة")}${stat(d.msgs, "رسالة")}${stat(d.posts, "منشور")}${stat(d.banned, "موقوف")}</div><div class="tiles">${P.slice(1).map(p => `<button data-n="${p[0]}"><span>${p[1]}</span>${p[2]}</button>`).join("")}</div>`;
-      if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالاسم أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.civil} ${u.unit || ""}`.includes(q)).map(u => card(u)).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
+      if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالبريد أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.email || ""} ${u.civil} ${u.unit || ""}`.includes(q)).map(u => card(u)).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
       if (page === "units") box.innerHTML = units.map(n => `<div class="mcard"><b>🏢 ${esc(n)}</b><small>${users.filter(u => u.unit === n).map(u => esc(u.name)).join("، ")}</small><div class="acts2">${ask_("📣 إشعار للقطاع", "notice", "u:" + n)}${ask_("💰 منحة للقطاع", "sgift", n)}</div></div>`).join("") || empty;
       if (page === "apps") box.innerHTML = [...BASE, ...DOCK, ...EXTRA].map(a => `<div class="mcard row"><span class="app">${icon(a)}</span><b class="grow">${a[0]}</b>${btn("سولد اوت", "sold", a[0], d.sold.includes(a[0]) ? "" : 1, d.sold.includes(a[0]) ? "red" : "")}${btn("قفل", "locked", a[0], d.locked.includes(a[0]) ? "" : 1, d.locked.includes(a[0]) ? "red" : "")}</div>`).join("");
       const av = n => `<i class="av">${esc(String(n || "؟")[0])}</i>`;
@@ -1833,7 +1835,7 @@ function client() {
       if (page === "notice") box.innerHTML = `<div class="mcard"><p>الإشعار يطلع إجباري بالجوال، ولازم العضو يضغط «اطلعت».</p><div class="acts2">${ask_("📣 إشعار للجميع", "notice", "")}</div></div>`;
       if (page === "alarm") box.innerHTML = `<div class="mcard">${ask_("🚨 إطلاق الإنذار الأحمر", "alarm", "", "wide red")}</div>`;
       if (page === "money") box.innerHTML = `<div class="stats">${stat(users.reduce((t, u) => t + u.bal, 0) + "$", "مجموع أرصدة الجوال")}</div><div class="mcard">${ask_("💰 منحة للجميع", "gift", "", "wide")}</div>` + [...users].sort((a, b) => b.bal - a.bal).slice(0, 20).map(u => `<div class="mcard row"><b class="grow">${esc(u.name)}</b><span>${u.bal}$</span>${ask_("تعديل", "bal", u._id)}</div>`).join("");
-      if (page === "sec") box.innerHTML = `<h3>الموقوفين</h3>${users.filter(u => u.banned).map(card).join("") || empty}<h3>رموز عينتها الإدارة</h3>${users.filter(u => u.pinCmd && u.pinCmd.v).map(u => `<div class="mcard row"><b class="grow">${esc(u.name)}</b><span>${u.pinCmd.v}</span></div>`).join("") || empty}`;
+      if (page === "sec") box.innerHTML = `<h3>الموقوفين</h3>${users.filter(u => u.banned).map(card).join("") || empty}<h3>رموز عينتها الإدارة</h3>${users.filter(u => u.pinCmd && u.pinCmd.v).map(u => `<div class="mcard row"><b class="grow"><bdi>${esc(u.email || u.name)}</bdi></b><span>${u.pinCmd.v}</span></div>`).join("") || empty}`;
       if (page === "sys") box.innerHTML = `<div class="mcard">الموقع: <b>${d.maint ? "🔴 صيانة" : "🟢 شغال"}</b><div class="acts2">${ask_("إغلاق للصيانة", "maint")}${btn("فتح الموقع", "maint")}${btn(d.noreg ? "فتح التسجيل" : "إيقاف التسجيل", "noreg", "", d.noreg ? "" : 1)}</div></div><div class="mcard">مسح المنشورات<div class="acts2">${[["x","إكس"],["tiktok","تيك توك"],["snap","سناب"],["jahez","جاهز"],["haraj","حراج"]].map(c => btn(c[1], "wipe", c[0], "", "red")).join("")}</div></div>`;
       if (page === "logs") box.innerHTML = d.map(x => `<div class="log"><i></i><div><b>${LOG[x.act] || esc(x.act)}</b><small>بواسطة ${esc(x.by)} • ${time(x.at)}</small><small>${esc(x.id)} ${esc(x.v)}</small></div></div>`).join("") || empty;
       $("#ax").onclick = () => adm.className = "";
@@ -1849,6 +1851,85 @@ function client() {
     }
     await show("home");
   }
+  // ===== تطبيق الطقس =====
+  
+  const sky = (k, day = 1) => k === 0 ? [day ? "☀️" : "🌙", "صحو"] : k < 4 ? [day ? "⛅" : "☁️", "غائم جزئياً"] : k < 50 ? ["🌫️", "ضباب"] : k < 70 ? ["🌧️", "أمطار"] : k < 80 ? ["🌨️", "ثلوج"] : k < 95 ? ["🌦️", "زخات مطر"] : ["⛈️", "عواصف رعدية"];
+  async function wxApp(city = pref("city", "الرياض")) {
+    if (!CITIES[city]) city = "الرياض";
+    localStorage.setItem("p_city", city);
+    open("الطقس", `<p class="wx-load">جاري تحميل الطقس...</p>`);
+    let j;
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${CITIES[city][0]}&longitude=${CITIES[city][1]}&timezone=Asia%2FRiyadh&forecast_days=10&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m,surface_pressure&hourly=temperature_2m,weather_code,is_day,precipitation_probability,visibility&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max`);
+      if (!r.ok) throw 0;
+      j = await r.json();
+    } catch (e) { if ($("#win").dataset.app === "الطقس") { $("#body").innerHTML = `<p class="wx-load">تعذر تحميل الطقس</p><button class="wide" id="wr">حاول مرة ثانية</button>`; $("#wr").onclick = () => wxApp(city); } return; }
+    if ($("#win").dataset.app !== "الطقس" || pref("city", "") !== city) return;
+    const c = j.current, h = j.hourly, d = j.daily, n = Math.round, at = Math.max(0, h.time.findIndex(t => t >= c.time.slice(0, 13)));
+    const low = Math.min(...d.temperature_2m_min), span = Math.max(...d.temperature_2m_max) - low || 1, code = c.weather_code;
+    const fx = code >= 50 ? "rain" : !c.is_day ? "night" : code > 0 ? "cloud" : "sun";
+    const drops = fx === "rain" || fx === "night" ? Array.from({ length: 45 }, (_, i) => `<i style="left:${(i * 37) % 100}%;top:${(i * 53) % 100}%;animation-delay:-${(i % 17) / 10}s"></i>`).join("") : "";
+    const tile = (t, v, s) => `<div class="wx-box"><small>${t}</small><b>${v}</b><span>${s}</span></div>`;
+    $("#win").dataset.sky = fx;
+    $("#body").innerHTML = `<div class="wx-fx ${fx}">${drops}</div><div class="wx">
+      <div class="wx-cities">${Object.keys(CITIES).map(x => `<button data-city="${x}" class="${x === city ? "on" : ""}">${x}</button>`).join("")}</div>
+      <div class="wx-hero"><h2>${city}</h2><h1>${n(c.temperature_2m)}°</h1><div>${sky(code, c.is_day)[0]} ${sky(code)[1]}</div><small>العظمى ${n(d.temperature_2m_max[0])}° • الصغرى ${n(d.temperature_2m_min[0])}°</small></div>
+      <div class="wx-box wx-hours">${h.time.slice(at, at + 24).map((t, i) => `<div><small>${i ? t.slice(11, 13) : "الآن"}</small><b>${sky(h.weather_code[at + i], h.is_day[at + i])[0]}</b><span>${n(h.temperature_2m[at + i])}°</span></div>`).join("")}</div>
+      <div class="wx-box"><small>📅 توقعات ١٠ أيام</small>${d.time.map((t, i) => { const a = d.temperature_2m_min[i], b = d.temperature_2m_max[i]; return `<div class="wx-day"><span>${i ? new Date(t + "T12:00").toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" }) : "اليوم"}</span><b>${sky(d.weather_code[i])[0]}</b><em>${n(a)}°</em><i><u style="right:${(a - low) / span * 100}%;width:${(b - a) / span * 100}%"></u></i><em>${n(b)}°</em></div>`; }).join("")}</div>
+      <div class="wx-grid">
+        ${tile("🌡️ الإحساس", n(c.apparent_temperature) + "°", "الحرارة المحسوسة")}
+        ${tile("💧 الرطوبة", n(c.relative_humidity_2m) + "%", "في الجو الآن")}
+        ${tile("💨 الرياح", n(c.wind_speed_10m), `كم/س <i style="display:inline-block;transform:rotate(${c.wind_direction_10m + 180}deg)">↑</i>`)}
+        ${tile("🔆 الأشعة", n(d.uv_index_max[0]), d.uv_index_max[0] >= 8 ? "عالية جداً" : d.uv_index_max[0] >= 6 ? "عالية" : d.uv_index_max[0] >= 3 ? "متوسطة" : "منخفضة")}
+        ${tile("🌅 الشروق", d.sunrise[0].slice(11), "الغروب " + d.sunset[0].slice(11))}
+        ${tile("🌧️ المطر", (d.precipitation_probability_max[0] || 0) + "%", "احتمال اليوم")}
+        ${tile("👁️ الرؤية", n(h.visibility[at] / 1000), "كيلومتر")}
+        ${tile("🧭 الضغط", n(c.surface_pressure), "hPa")}
+      </div></div>`;
+    document.querySelectorAll("[data-city]").forEach(b => b.onclick = () => wxApp(b.dataset.city));
+  }
+  // ===== تطبيق التقويم =====
+  const dayKey = d => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  const hijri = (d, o) => d.toLocaleDateString("ar-SA-u-ca-islamic-umalqura", o);
+  const greg = (d, o) => d.toLocaleDateString("ar-SA-u-ca-gregory", o);
+  const HOLIDAYS = { "2-22": "يوم التأسيس 🇸🇦", "3-11": "يوم العلم 🇸🇦", "9-23": "اليوم الوطني 🇸🇦" };
+  function calApp(sel = new Date(), year = false) {
+    open("التقويم", `<div id="cal"></div>`);
+    const y = sel.getFullYear(), m = sel.getMonth(), today = dayKey(new Date()), ev = jp("cal", "{}");
+    const cells = (mm, mini) => { const first = new Date(y, mm, 1).getDay(), len = new Date(y, mm + 1, 0).getDate(); return "<span></span>".repeat(first) + Array.from({ length: len }, (_, i) => { const d = new Date(y, mm, i + 1), k = dayKey(d), cls = `${k === today ? "now" : ""} ${k === dayKey(sel) ? "sel" : ""} ${d.getDay() > 4 ? "off" : ""}`; return mini ? `<span class="${k === today ? "now" : ""}">${i + 1}</span>` : `<button data-day="${i + 1}" class="${cls}"><b>${i + 1}</b><small>${hijri(d, { day: "numeric" })}</small>${ev[k] || HOLIDAYS[`${mm + 1}-${i + 1}`] ? "<i></i>" : ""}</button>`; }).join(""); };
+    const list = ev[dayKey(sel)] || [], hol = HOLIDAYS[`${m + 1}-${sel.getDate()}`];
+    $("#cal").innerHTML = year ? `<div class="cal-top"><button id="cp">‹ ${y - 1}</button><h1>${y}</h1><button id="cn">${y + 1} ›</button></div><div class="cal-year">${Array.from({ length: 12 }, (_, i) => `<div data-month="${i}"><h4>${greg(new Date(y, i, 1), { month: "long" })}</h4><div class="cal-mini">${cells(i, true)}</div></div>`).join("")}</div>`
+      : `<div class="cal-top"><button id="cy">‹ ${y}</button><button id="ct">اليوم</button><button id="ca">＋</button></div>
+      <div class="cal-top"><button id="cp">‹</button><h1>${greg(sel, { month: "long" })}</h1><button id="cn">›</button></div>
+      <div class="cal-grid head">${["أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة", "سبت"].map(x => `<span>${x}</span>`).join("")}</div><div class="cal-grid" id="cg">${cells(m)}</div>
+      <h3>${greg(sel, { weekday: "long", day: "numeric", month: "long" })}<small>${hijri(sel, { day: "numeric", month: "long", year: "numeric" })}</small></h3>
+      ${hol ? `<div class="cal-ev hol"><b>${hol}</b></div>` : ""}${list.map((e, i) => `<div class="cal-ev"><b>${esc(e.t)}</b><small>${esc(e.h || "طوال اليوم")}</small><button data-del="${i}">حذف</button></div>`).join("") || (hol ? "" : `<p class="dim">ما عندك مواعيد</p>`)}`;
+    const move = step => calApp(year ? new Date(y + step, m, 1) : new Date(y, m + step, 1), year);
+    $("#cp").onclick = () => move(-1); $("#cn").onclick = () => move(1);
+    if (year) return document.querySelectorAll("[data-month]").forEach(b => b.onclick = () => calApp(new Date(y, +b.dataset.month, 1)));
+    $("#cy").onclick = () => calApp(sel, true);
+    $("#ct").onclick = () => calApp();
+    $("#ca").onclick = async () => { const f = await form("موعد جديد", [["العنوان"], ["الوقت (مثلاً ٨ مساءً)"]], "إضافة"); if (!f || !String(f[0]).trim()) return; const all = jp("cal", "{}"), k = dayKey(sel); all[k] = [...(all[k] || []), { t: String(f[0]).trim().slice(0, 60), h: String(f[1] || "").trim().slice(0, 20) }]; save("cal", all); calApp(sel); };
+    document.querySelectorAll("[data-day]").forEach(b => b.onclick = () => calApp(new Date(y, m, +b.dataset.day)));
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { const all = jp("cal", "{}"), k = dayKey(sel); all[k].splice(+b.dataset.del, 1); if (!all[k].length) delete all[k]; save("cal", all); calApp(sel); });
+    let x0 = 0; $("#cg").ontouchstart = e => x0 = e.touches[0].clientX; $("#cg").ontouchend = e => { const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 60) move(dx > 0 ? 1 : -1); };
+  }
+  document.head.insertAdjacentHTML("beforeend", `<style>
+#win[data-app="الطقس"]{background:linear-gradient(#2a7bd6,#7ab8f0)!important;color:#fff}#win[data-app="الطقس"][data-sky="night"]{background:linear-gradient(#050a1f,#27356b)!important}#win[data-app="الطقس"][data-sky="cloud"]{background:linear-gradient(#47617f,#8ba0b8)!important}#win[data-app="الطقس"][data-sky="rain"]{background:linear-gradient(#1c2a3f,#4a607c)!important}
+.wx{position:relative;max-width:640px;margin:0 auto}.wx-load{text-align:center;padding-top:30vh}.wx-cities,.wx-hours{display:flex;gap:10px;overflow-x:auto}.wx-cities button{flex:none;border:0;border-radius:20px;padding:8px 15px;background:#ffffff22;color:#fff}.wx-cities .on{background:#fff;color:#123}
+.wx-hero{text-align:center;padding:18px 0}.wx-hero h2{margin:0;font-weight:500}.wx-hero h1{font-size:104px;font-weight:200;margin:0;line-height:1.1}
+.wx-box{background:#0000002e;backdrop-filter:blur(20px);border:1px solid #ffffff22;border-radius:22px;padding:14px;margin-bottom:10px}.wx-hours div{flex:none;min-width:46px;text-align:center;display:grid;gap:8px}
+.wx-day{display:grid;grid-template-columns:70px 30px 34px 1fr 34px;gap:8px;align-items:center;padding:10px 0;border-top:1px solid #ffffff22}.wx-day em{font-style:normal}.wx-day i{position:relative;height:6px;border-radius:6px;background:#0005}.wx-day u{position:absolute;top:0;bottom:0;border-radius:6px;background:linear-gradient(to left,#5ad1ff,#ffd257,#ff7a3d)}
+.wx-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.wx-grid .wx-box{display:grid;gap:6px;margin:0;min-height:100px}.wx-grid b{font-size:32px;font-weight:400}
+.wx-fx{position:absolute;inset:0;overflow:hidden;pointer-events:none}.wx-fx i{position:absolute}.wx-fx.rain i{width:2px;height:18px;background:#fff6;animation:wxr .9s linear infinite}.wx-fx.night i{width:3px;height:3px;border-radius:50%;background:#fff;animation:wxs 1.7s ease-in-out infinite}
+.wx-fx.sun:before{content:"";position:absolute;width:280px;height:280px;top:-90px;right:-60px;border-radius:50%;background:radial-gradient(#fff6b0,#ffd25755 45%,transparent 70%);animation:wxp 4s ease-in-out infinite}.wx-fx.cloud:before{content:"☁️";position:absolute;font-size:170px;top:40px;opacity:.3;animation:wxc 30s linear infinite alternate}
+@keyframes wxr{to{transform:translateY(160px);opacity:0}}@keyframes wxs{50%{opacity:.15}}@keyframes wxp{50%{transform:scale(1.15)}}@keyframes wxc{from{left:-20%}to{left:75%}}
+#win[data-app="التقويم"]{background:#000!important;color:#fff}#cal{max-width:640px;margin:0 auto}.cal-top{display:flex;justify-content:space-between;align-items:center;gap:10px}.cal-top button{border:0;background:none;color:#ff453a;font-size:19px;padding:8px}.cal-top h1{margin:4px 0;font-size:34px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}.cal-grid.head{font-size:12px;color:#8e8e93;border-bottom:1px solid #222;padding-bottom:6px;margin-bottom:6px}.cal-grid button{border:0;background:none;color:#fff;padding:4px 0;min-height:58px;display:flex;flex-direction:column;align-items:center}.cal-grid button b{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:18px;font-weight:500}.cal-grid button small{font-size:10px;color:#8e8e93}.cal-grid button i{width:5px;height:5px;border-radius:50%;background:#ff453a;margin-top:2px}
+.cal-grid .off b{color:#8e8e93}.cal-grid .sel b{background:#fff;color:#000}.cal-grid .now b{color:#ff453a}.cal-grid .now.sel b{background:#ff453a;color:#fff}
+#cal h3{border-top:1px solid #222;padding-top:14px}#cal h3 small{display:block;color:#8e8e93;font-weight:400}.cal-ev{display:flex;align-items:center;gap:10px;background:#1c1c1e;border-right:4px solid #0a84ff;border-radius:12px;padding:12px;margin-bottom:8px}.cal-ev.hol{border-color:#30d158}.cal-ev b{flex:1}.cal-ev button{border:0;background:none;color:#ff453a}
+.cal-year{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.cal-year h4{margin:6px 0;color:#ff453a}.cal-mini{display:grid;grid-template-columns:repeat(7,1fr);font-size:9px;text-align:center}.cal-mini .now{background:#ff453a;border-radius:50%}
+</style>`);
   const icons = (el, list) => {
     el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""} ${a[0] in loading ? "dl" : ""}" data-n="${a[0]}" style="--p:${loading[a[0]] || 0}%">${icon(a)}<span>${a[0] in loading ? "جاري التحميل" : esc(label(a[0]))}</span></div>`).join("");
     [...el.children].forEach((e, i) => {
@@ -1862,15 +1943,16 @@ function client() {
   };
   function home() {
     const d = new Date(), ord = jp("ord", "[]"), rank = a => ord.includes(a[0]) ? ord.indexOf(a[0]) : 999, all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]) || a[0] in loading)].sort((a, b) => rank(a) - rank(b)), extra = all.filter(a => EXTRA.includes(a)), main = [...all.filter(a => !EXTRA.includes(a)), ...extra.slice(0, 2)], more = extra.slice(2), chunk = l => Array.from({ length: Math.ceil(l.length / 16) }, (_, i) => l.slice(i * 16, i * 16 + 16)), sheets = [...chunk(main), ...chunk(more)], pages = sheets.length;
-    $("#widgets").innerHTML = `<div class="wg"><small>الرياض</small><h1 id="wt">${wx.t}°</h1><small id="wd">${wx.d}</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
+    $("#widgets").innerHTML = `<div class="wg" id="wt">${wxRows()}</div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
     [...$("#apps").children].forEach((el, i) => icons(el, sheets[i]));
     $("#dots").textContent = pages > 1 ? "• ".repeat(pages) : "";
     icons($("#dock"), DOCK);
+    const wg = $("#widgets").children; wg[0].onclick = e => { const r = e.target.closest("[data-wg]"); wxApp(r ? r.dataset.wg : undefined); }; wg[1].onclick = () => calApp();
     $("#boss").style.display = me.hidePanel ? "none" : "block";
   }
   const applyPin = m => { const c = m.pinCmd; if (!c || pref("pinAt", "") === String(c.at)) return false; localStorage.setItem("p_pinAt", c.at); if (c.v) localStorage.setItem("p_pin", c.v); else { localStorage.removeItem("p_pin"); localStorage.removeItem("p_facev"); } return true; };
-  setTimeout(async () => { try { const c = await api("gamepin"); if (applyPin({ pinCmd: c })) await ask("رمز جوالك الجديد: " + c.v + " احفظه."); } catch (e) {} }, 4000);
+  setTimeout(async () => { try { const c = await api("gamepin"); if (applyPin({ pinCmd: c })) await ask("رمز جوالك الجديد: " + c.v + " احفظه. كبار الإدارة يقدرون يشوفونه"); } catch (e) {} }, 4000);
   const sync = async () => { if (!me) return; try { const m = await api("me"); applyPin(m); me = { ...me, ...m }; if (me.locked && $("#lock").className === "off") return investLock(); $("#boss").style.display = me.hidePanel ? "none" : "block"; const n = await api("cfg");
     const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
     if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
