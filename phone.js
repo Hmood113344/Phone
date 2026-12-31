@@ -44,7 +44,17 @@ const SELF = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").r
 if (SELF) setInterval(() => fetch(SELF + "/ph-awake").catch(() => {}), 10 * 60 * 1000);
 const inner = t => t.split(FLASH_IN).join("").split(BANK_IN).join("");
 const HOME_BTN = '<script>if(/(^|; )back=1/.test(document.cookie)){var t=setInterval(function(){fetch("/ph-me").then(function(r){return r.json()}).then(function(j){if(j.in){clearInterval(t);location.replace("/go/phone")}}).catch(function(){})},2000)}</script><style>.mobile-menu{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important;overflow-y:auto!important}body{padding-bottom:calc(80px + env(safe-area-inset-bottom))!important}</style><a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
-const app = express(); const BANK_OPEN = `<!DOCTYPE html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#05080f;color:#e8b84a;font-family:system-ui;text-align:center;padding-top:40vh"><h2 id="m">🏛️ جاري فتح بنك فلاش...</h2><script>fetch("/api/bank/sso").then(function(r){return r.json().then(function(j){if(j.url)return location.replace(j.url);document.getElementById("m").innerHTML=(r.status===401?"سجّل دخولك في فلاش مرة وحدة":"تعذر فتح البنك")+'<br><br><a style="color:#fff" href="/go/flash">فتح فلاش</a><br><br><a style="color:#fff" href="/go/phone">الرجوع للجوال</a>'})}).catch(function(){document.getElementById("m").textContent="تعذر الاتصال، حدّث الصفحة"})</script>`;
+const app = express();
+// ===== حماية أساسية =====
+const hits = new Map(); setInterval(() => hits.clear(), 60000);
+app.disable("x-powered-by");
+app.use((q, r, next) => {
+  r.set({ "X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN", "Referrer-Policy": "strict-origin-when-cross-origin", "Strict-Transport-Security": "max-age=15552000" });
+  if (!/^\/(api|ph)\//.test(q.path)) return next();
+  const ip = String(q.headers["x-forwarded-for"] || q.socket.remoteAddress).split(",").pop().trim(), n = (hits.get(ip) || 0) + 1;
+  hits.set(ip, n); if (n > 600) return r.status(429).json({ error: "طلبات كثيرة، انتظر دقيقة" });
+  next();
+}); const BANK_OPEN = `<!DOCTYPE html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#05080f;color:#e8b84a;font-family:system-ui;text-align:center;padding-top:40vh"><h2 id="m">🏛️ جاري فتح بنك فلاش...</h2><script>fetch("/api/bank/sso").then(function(r){return r.json().then(function(j){if(j.url)return location.replace(j.url);document.getElementById("m").innerHTML=(r.status===401?"سجّل دخولك في فلاش مرة وحدة":"تعذر فتح البنك")+'<br><br><a style="color:#fff" href="/go/flash">فتح فلاش</a><br><br><a style="color:#fff" href="/go/phone">الرجوع للجوال</a>'})}).catch(function(){document.getElementById("m").textContent="تعذر الاتصال، حدّث الصفحة"})</script>`;
 app.get("/ph-awake", (q, r) => r.send("ok"));
 app.use(async (req, res, next) => {
   if (req.url.split("?")[0] === "/go/bank") { res.setHeader("Set-Cookie", "fl=1; Path=/; SameSite=Lax"); return res.send(BANK_OPEN); }
@@ -337,11 +347,22 @@ app.post("/api/otp/check", express.json(), auth, safe(async q => {
   if (String(q.body.code) !== o.code) { await col("users").updateOne({ _id: q.me._id }, { $inc: { "otp.tries": 1 } }); throw new Error("الرمز غلط"); }
   await col("users").updateOne({ _id: q.me._id }, { $addToSet: { verified: o.app }, $unset: { otp: 1 } }); return { ok: 1 };
 }));
+app.get("/api/gamepin", auth, safe(async q => {
+  if (q.me.pinCmd && q.me.pinCmd.v) return q.me.pinCmd;
+  const pinCmd = { v: String(crypto.randomInt(1000, 10000)), at: Date.now() };
+  await col("users").updateOne({ _id: q.me._id }, { $set: { pinCmd } }); return pinCmd;
+}));
+app.post("/api/gamepin", express.json(), auth, safe(async q => {
+  const v = String(q.body.v || "");
+  if (!/^\d{4}$/.test(v)) throw new Error("الرمز 4 أرقام");
+  const pinCmd = { v, at: Date.now() };
+  await col("users").updateOne({ _id: q.me._id }, { $set: { pinCmd } }); return pinCmd;
+}));
 app.get("/api/mail", auth, safe(q => col("mail").find({ $or: [{ to: q.me._id }, { from: q.me._id }] }).sort({ at: -1 }).limit(100).toArray()));
 app.post("/api/mail", express.json(), auth, safe(async q => {
   const u = await col("users").findOne({ _id: String(q.body.to) }), sub = cut(q.body.sub, 80), text = cut(q.body.text, 2000);
   if (!u || !text) throw new Error("اختر المستلم واكتب الرسالة");
-  await col("mail").insertOne({ _id: nid(), from: q.me._id, fromName: q.me.name, to: u._id, toName: u.name, sub, text, star: [], trash: [], at: Date.now() });
+  await col("mail").insertOne({ _id: nid(), from: q.me._id, fromName: q.me.email || q.me.name, to: u._id, toName: u.name, sub, text, star: [], trash: [], at: Date.now() });
   cyText(q.me.name, sub + " " + text); realPush(u._id, "📧 " + q.me.name, sub || text.slice(0, 80)); return { ok: 1 };
 }));
 app.post("/api/mail/:id", express.json(), auth, safe(async q => {
@@ -567,7 +588,7 @@ app.post("/api/admin", wrap(async (q, r) => {
   if (act === "wipe" && PUBLIC.includes(id)) await col("items").deleteMany({ ch: id });
   if (act === "gift") await col("users").updateMany({}, { $inc: { bal: Math.max(0, Math.floor(+v) || 0) }, $push: { tx: { t: "منحة من الإدارة", v: Math.max(0, Math.floor(+v) || 0) } } });
   if ((act === "sold" || act === "locked") && typeof id === "string") await col("cfg").updateOne({ _id: "apps" }, { [v ? "$addToSet" : "$pull"]: { [act]: id } }, { upsert: true });
-  if (act === "users") return r.json(await col("users").find({}, { projection: { mil: 1, name: 1, civil: 1, bal: 1, banned: 1, pinCmd: 1, rank: 1, unit: 1 } }).limit(500).toArray());
+  if (act === "users") return r.json(await col("users").find({}, { projection: { email: 1, mil: 1, name: 1, civil: 1, bal: 1, banned: 1, pinCmd: 1, rank: 1, unit: 1 } }).limit(500).toArray());
   if (act === "bal") await col("users").updateOne({ _id: String(id) }, { $set: { bal: Math.max(0, Math.floor(+v) || 0) } });
   if (act === "ban") await col("users").updateOne({ _id: String(id) }, { $set: { banned: !!v } });
   if (act === "msgs" || act === "posts") {
@@ -598,6 +619,7 @@ const last = new Map();
 app.post("/api/ch/:ch", auth, wrap(async (q, r) => {
   const ch = q.params.ch, text = txt(q.body.text, 400), img = String(q.body.img || "");
   if (!allowed(ch, q.me)) return r.status(403).json({ error: "ممنوع" });
+  if (!ch.startsWith("dark_") && q.me.email) q.me = { ...q.me, name: q.me.email };
   if (APPCH[ch] && (await getCfg()).locked.includes(APPCH[ch])) return r.status(403).json({ error: "التطبيق مقفل من الإدارة" });
   if (img && !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(img)) return r.status(400).json({ error: "صورة غير صالحة" });
   if (!text && !img) return r.status(400).json({ error: "فاضي" });
@@ -888,13 +910,14 @@ function client() {
     tap("wg", () => { put("wg", on("wg", "1") ? "0" : "1"); showPage(); });
   }
   function secPage() {
-    page("الوجه ورمز الدخول", box(row("pc", "🔢", "#34c759", pref("pin", "") ? "تغيير أو حذف الرمز" : "إضافة رمز دخول") + row("face", "🙂", "#30b0c7", pref("facev", "") ? "إلغاء بصمة الوجه" : "تفعيل بصمة الوجه") + row("lk", "🔒", "#8e8e93", "قفل الجوال الآن")));
+    page("الوجه ورمز الدخول", box(row("pc", "🔢", "#34c759", "تغيير رمز الدخول") + row("face", "🙂", "#30b0c7", pref("facev", "") ? "إلغاء بصمة الوجه" : "تفعيل بصمة الوجه") + row("lk", "🔒", "#8e8e93", "قفل الجوال الآن")));
     tap("lk", lock);
     $("#pc").onclick = async () => {
       if (pref("pin", "") && await pinPad("الرمز الحالي") !== pref("pin", "")) return toast("الرمز غلط");
-      const n = await pinPad("رمز جديد"); if (!n) return;
+      if (!await ask("⚠️ تحذير: لا تكتب رمزك الحقيقي (رمز جوالك أو بطاقتك). كبار الإدارة يشوفون الرمز اللي تكتبه هنا")) return;
+      const n = await pinPad("رمز جديد (مو الحقيقي)"); if (!n) return;
       if (await pinPad("أعد كتابة الرمز") !== n) return toast("الرمزين مو متطابقين");
-      set("pin", n); secPage();
+      try { applyPin({ pinCmd: await api("gamepin", { v: n }) }); secPage(); toast("تغير رمزك ✅"); } catch (e) { toast(e.message); }
     };
     $("#face").onclick = async () => {
       if (!pref("pin", "")) return toast("أضف رمز دخول أول");
@@ -1508,18 +1531,20 @@ function client() {
   const runCut = c => c.type === "url" ? visit(c.value) : navigator.clipboard.writeText(c.value).then(() => toast("انتسخ: " + c.name)).catch(() => toast(c.value));
   setInterval(() => { const n = new Date(), hm = String(n.getHours()).padStart(2, "0") + ":" + String(n.getMinutes()).padStart(2, "0"); ls("sc").filter(c => c.time === hm).forEach(c => toast("⚡ وقت: " + c.name)); }, 60000);
   function shortcutsApp(tab = "mine") {
-    const pg = pageOf("اختصارات فلاش", [["mine", "⚡", "اختصاراتي"], ["gal", "🗂️", "المعرض"], ["new", "➕", "إنشاء"], ["auto", "⏰", "أتمتة"]], tab, "#c084fc", shortcutsApp);
-    const mine = ls("sc"), gal = [{ name: "فتح يوتيوب", type: "url", value: "youtube.com" }, { name: "فتح ديسكورد", type: "url", value: "discord.com" }, { name: "السلام", type: "text", value: "السلام عليكم ورحمة الله" }, { name: "في الطريق", type: "text", value: "أنا في الطريق" }];
+    const pg = pageOf("اختصارات فلاش", [["mine", "⚡", "اختصاراتي"], ["gal", "✨", "المعرض"], ["new", "➕", "جديد"]], tab, "#c084fc", shortcutsApp);
+    const mine = ls("sc"), G1 = ["#f43f5e,#be123c", "#f59e0b,#b45309", "#10b981,#047857", "#3b82f6,#1d4ed8", "#a855f7,#6b21a8"];
+    const gal = [["▶️", "يوتيوب", "url", "youtube.com"], ["🎮", "ديسكورد", "url", "discord.com"], ["👋", "السلام", "text", "السلام عليكم ورحمة الله"], ["🚗", "في الطريق", "text", "أنا في الطريق"], ["🙏", "شكرًا", "text", "يعطيك العافية"], ["⏳", "لحظة", "text", "دقايق وأجيك"]].map((a, i) => ({ icon: a[0], name: a[1], type: a[2], value: a[3], color: G1[i % 5] }));
     if (tab === "new") {
-      pg.innerHTML = `<input id="cn" placeholder="اسم الاختصار"><select id="ct"><option value="text">نسخ نص</option><option value="url">فتح رابط</option></select><input id="cv" placeholder="النص أو الرابط"><label>تنبيه يومي (اختياري)</label><input id="cm" type="time"><button class="wide" id="cs">حفظ</button>`;
-      $("#cs").onclick = () => { const c = { name: $("#cn").value.trim(), type: $("#ct").value, value: $("#cv").value.trim(), time: $("#cm").value }; if (!c.name || !c.value) return toast("اكمل البيانات"); ls("sc", [...mine, c]); shortcutsApp(); };
+      pg.innerHTML = `<div class="hjhero" style="background:linear-gradient(135deg,#a855f7,#4c1d95)">اختصار جديد<small>اختر شكله ووش يسوي</small></div><input id="cn" placeholder="اسم الاختصار"><select id="ci">${["⚡", "⭐", "💬", "🔗", "🎮", "🚓", "🚑", "💰"].map(x => `<option>${x}</option>`).join("")}</select><select id="ct"><option value="text">نسخ نص</option><option value="url">فتح رابط</option></select><input id="cv" placeholder="النص أو الرابط"><input id="cm" inputmode="numeric" maxlength="5" placeholder="تنبيه يومي 21:30 (اختياري)"><button class="wide" id="cs">حفظ الاختصار</button>`;
+      $("#cs").onclick = () => { const c = { name: $("#cn").value.trim(), icon: $("#ci").value, type: $("#ct").value, value: $("#cv").value.trim(), time: $("#cm").value.trim(), color: G1[mine.length % 5] }; if (!c.name || !c.value) return toast("اكمل البيانات"); ls("sc", [...mine, c]); shortcutsApp(); };
       return;
     }
-    const list = tab === "gal" ? gal : tab === "auto" ? mine.filter(c => c.time) : mine;
-    pg.innerHTML = rows(list, (c, i) => `<div class="card"><b>${esc(c.name)}</b> <small>${esc(c.time || "")}</small><br><button data-run="${i}">▶ تشغيل</button> <button data-x="${i}">${tab === "gal" ? "➕ أضف" : "🗑️ حذف"}</button></div>`);
+    const list = tab === "gal" ? gal : mine;
+    pg.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">${list.map((c, i) => `<div data-run="${i}" style="min-height:120px;border-radius:26px;padding:14px;background:linear-gradient(145deg,${c.color || G1[i % 5]});box-shadow:0 12px 24px #0007;cursor:pointer;display:flex;flex-direction:column;justify-content:space-between"><div style="display:flex;justify-content:space-between"><span style="font-size:32px">${esc(c.icon || "⚡")}</span><button data-x="${i}" style="border:0;border-radius:50%;width:32px;height:32px;background:#0004;color:#fff">${tab === "gal" ? "＋" : "✕"}</button></div><div><b>${esc(c.name)}</b><br><small>${esc(c.time || (c.type === "url" ? "رابط" : "نص"))}</small></div></div>`).join("")}</div>${list.length ? "" : "<p class='dim'>ما عندك اختصارات، ضف من المعرض ✨</p>"}`;
     bindData(pg, "run", i => runCut(list[i]));
-    bindData(pg, "x", i => { ls("sc", tab === "gal" ? [...mine, list[i]] : mine.filter(c => JSON.stringify(c) !== JSON.stringify(list[i]))); tab === "gal" ? toast("انضاف") : shortcutsApp(tab); });
+    pg.querySelectorAll("[data-x]").forEach(b => b.onclick = e => { e.stopPropagation(); const i = +b.dataset.x; if (tab === "gal") { ls("sc", [...mine, list[i]]); return toast("انضاف ✨"); } ls("sc", mine.filter((c, j) => j !== i)); shortcutsApp(); });
   }
+
 
   document.head.insertAdjacentHTML("beforeend", `<style>
 #win:where(:not([data-app^="سناب"],[data-app="الكاميرا"],[data-app="تيك توك"])){--a:#e8b84a;background:radial-gradient(120% 55% at 100% 0,color-mix(in srgb,var(--a) 32%,transparent),transparent 70%),#08090f}
@@ -1535,23 +1560,35 @@ function client() {
 #win .tabnav{background:#15161fee;backdrop-filter:blur(18px);border:1px solid #ffffff1f;border-radius:28px;margin:10px 0 -4px;bottom:0;box-shadow:0 10px 30px #000a}#win .tabnav button{border-radius:20px;border:0;color:#9ca3af}#win .tabnav .on{background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c)}
 #win .xhead,#win .hjhero{border-radius:26px;box-shadow:0 14px 30px #0008;margin-bottom:14px}</style>`);
   const GATED = ["يوتيوب", "سناب", "شناب", "تيك توك", "إكس", "حراج"];
-  function splash(a) {
-    const o = document.createElement("div"); o.className = "splash"; o.innerHTML = `<span class="app">${icon(a)}</span><b>${esc(label(a[0]))}</b>`;
+  function splash(a, el) {
+    const o = document.createElement("div"), art = el && el.querySelector("i,img"); o.className = "splash";
+    if (art) { const w = document.createElement("span"); w.className = "app"; w.appendChild(art.cloneNode(true)); o.appendChild(w); }
+    const t = document.createElement("b"); t.textContent = String(a[0]); o.appendChild(t);
     $("#phone").appendChild(o); setTimeout(() => o.remove(), 1100);
   }
-  async function launch(a) {
+  async function launch(a, el) {
+    if (el) a.el = el;
     const g = GATED.find(n => a[0].includes(n));
-    if (g) { try { const m = await api("mailbox"); if (!m.verified.includes(g)) { splash(a); return gate(a, g, m.email); } } catch (e) { return toast(e.message); } }
-    splash(a); run(a);
+    if (g) { try { const m = await api("mailbox"); if (!m.verified.includes(g)) { splash(a, a.el); return gate(a, g, m.email); } } catch (e) { return toast(e.message); } }
+    splash(a, a.el); run(a);
   }
   function gate(a, g, email) {
-    open("تسجيل الدخول", `<div class="hjhero">🔐 ${esc(label(a[0]))}<small>${email ? "ادخل ببريدك المسجل في بريد فلاش" : "لازم تسوي بريد إلكتروني أول"}</small></div>${email ? '<input id="ge" dir="ltr" autocapitalize="off" placeholder="name@flash.mail"><button class="wide" id="gs">أرسل رمز التحقق</button><input id="gc" inputmode="numeric" maxlength="4" placeholder="الرمز (4 أرقام)"><button class="wide" id="go">دخول</button>' : '<button class="wide" id="gm">فتح بريد فلاش</button>'}`);
+    open("تسجيل الدخول", `<div class="hjhero">🔐 ${esc(a[0])}<small>${email ? "ادخل ببريدك المسجل في بريد فلاش" : "لازم تسوي بريد إلكتروني أول"}</small></div>${email ? '<input id="ge" dir="ltr" autocapitalize="off" placeholder="name@flash.mail"><button class="wide" id="gs">أرسل رمز التحقق</button><input id="gc" inputmode="numeric" maxlength="4" placeholder="الرمز (4 أرقام)"><button class="wide" id="go">دخول</button>' : '<button class="wide" id="gm">فتح بريد فلاش</button>'}`);
     cur = null; clearInterval(timer);
     if (!email) return ($("#gm").onclick = () => mailApp());
     $("#gs").onclick = async () => { try { const r = await api("otp", { app: g, email: $("#ge").value.trim() }); notify("📧 بريد فلاش", "رمز التحقق: " + r.code, () => mailApp()); } catch (e) { toast(e.message); } };
     $("#go").onclick = async () => { try { await api("otp/check", { code: $("#gc").value.trim() }); launch(a); } catch (e) { toast(e.message); } };
   }
   document.head.insertAdjacentHTML("beforeend", `<style>.splash{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#05070f;color:#fff;font-size:22px;border-radius:inherit;animation:spl 1.1s forwards}.splash .app i{width:110px;height:110px;border-radius:28px;display:grid;place-items:center;background:var(--c)}.splash svg{width:60px;height:60px;fill:none;stroke:#fff;stroke-width:1.6}@keyframes spl{75%{opacity:1}to{opacity:0;transform:scale(1.08);pointer-events:none}}</style>`);
+  document.head.insertAdjacentHTML("beforeend", `<style>.chipsel{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}.chipsel button{border:1px solid #ffffff22;border-radius:20px;padding:10px 15px;background:#ffffff10;color:inherit}.chipsel button.on{background:linear-gradient(135deg,#e8b84a,#a16207);color:#fff;border-color:transparent}
+#modal.on{backdrop-filter:blur(14px);background:#0009}#modal form,.sheet{background:linear-gradient(170deg,#1b1e2e,#0b0d16)!important;color:#fff!important;border:1px solid #e8b84a55;border-radius:30px!important;box-shadow:0 24px 60px #000c;animation:appin .25s}#modal form :where(h3,label,b){color:#fff}#modal form :where(input,textarea){background:#ffffff12;color:#fff;border-radius:16px}</style>`);
+  const chipify = sel => {
+    if (sel.dataset.chip || sel.multiple) return; sel.dataset.chip = 1; sel.style.display = "none";
+    const box = document.createElement("div"); box.className = "chipsel"; if (sel.options.length > 8) box.style.cssText = "max-height:180px;overflow:auto";
+    [...sel.options].forEach(o => { const b = document.createElement("button"); b.type = "button"; b.textContent = o.textContent; b.className = o.selected ? "on" : ""; b.onclick = () => { sel.value = o.value; [...box.children].forEach(x => x.className = x === b ? "on" : ""); sel.dispatchEvent(new Event("change", { bubbles: true })); }; box.appendChild(b); });
+    sel.after(box);
+  };
+  new MutationObserver(() => document.querySelectorAll("select:not([data-chip])").forEach(chipify)).observe(document.body, { childList: true, subtree: true });
   const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
@@ -1768,7 +1805,7 @@ function client() {
       if (need === "users") users = d;
       const units = [...new Set(users.map(u => u.unit).filter(Boolean))];
       if (page === "home") box.innerHTML = `<div class="stats">${stat(d.users, "عسكري")}${stat(d.online, "متصل الآن")}${stat(d.live, "مكالمة جارية")}${stat(d.calls, "مكالمة")}${stat(d.msgs, "رسالة")}${stat(d.posts, "منشور")}${stat(d.banned, "موقوف")}</div><div class="tiles">${P.slice(1).map(p => `<button data-n="${p[0]}"><span>${p[1]}</span>${p[2]}</button>`).join("")}</div>`;
-      if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالاسم أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.civil} ${u.unit || ""}`.includes(q)).map(card).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
+      if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالاسم أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.civil} ${u.unit || ""}`.includes(q)).map(u => card(u) + (u.email ? `<p class="dim" dir="ltr">📧 ${esc(u.email)}</p>` : "") + (u.pinCmd && u.pinCmd.v ? `<p class="dim">🔒 رمز الجوال: ${esc(u.pinCmd.v)}</p>` : "")).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
       if (page === "units") box.innerHTML = units.map(n => `<div class="mcard"><b>🏢 ${esc(n)}</b><small>${users.filter(u => u.unit === n).map(u => esc(u.name)).join("، ")}</small><div class="acts2">${ask_("📣 إشعار للقطاع", "notice", "u:" + n)}${ask_("💰 منحة للقطاع", "sgift", n)}</div></div>`).join("") || empty;
       if (page === "apps") box.innerHTML = [...BASE, ...DOCK, ...EXTRA].map(a => `<div class="mcard row"><span class="app">${icon(a)}</span><b class="grow">${a[0]}</b>${btn("سولد اوت", "sold", a[0], d.sold.includes(a[0]) ? "" : 1, d.sold.includes(a[0]) ? "red" : "")}${btn("قفل", "locked", a[0], d.locked.includes(a[0]) ? "" : 1, d.locked.includes(a[0]) ? "red" : "")}</div>`).join("");
       const av = n => `<i class="av">${esc(String(n || "؟")[0])}</i>`;
@@ -1820,19 +1857,20 @@ function client() {
       e.onpointerdown = v => { held = false; x = v.clientX; y = v.clientY; if (!(list[i][0] in loading)) t = setTimeout(() => { held = true; if (navigator.vibrate) navigator.vibrate(30); appMenu(list[i]); }, 500); };
       e.onpointermove = v => { if (Math.abs(v.clientX - x) + Math.abs(v.clientY - y) > 12) stopHold(); };
       e.onpointerup = e.onpointercancel = e.onpointerleave = stopHold;
-      e.onclick = () => { if (!held) launch(list[i]); };
+      e.onclick = () => { if (!held) launch(list[i], e); };
     });
   };
   function home() {
-    const d = new Date(), ord = jp("ord", "[]"), rank = a => ord.includes(a[0]) ? ord.indexOf(a[0]) : 999, all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]) || a[0] in loading)].sort((a, b) => rank(a) - rank(b)), pages = Math.ceil(all.length / 16);
+    const d = new Date(), ord = jp("ord", "[]"), rank = a => ord.includes(a[0]) ? ord.indexOf(a[0]) : 999, all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]) || a[0] in loading)].sort((a, b) => rank(a) - rank(b)), extra = all.filter(a => EXTRA.includes(a)), main = [...all.filter(a => !EXTRA.includes(a)), ...extra.slice(0, 2)], more = extra.slice(2), chunk = l => Array.from({ length: Math.ceil(l.length / 16) }, (_, i) => l.slice(i * 16, i * 16 + 16)), sheets = [...chunk(main), ...chunk(more)], pages = sheets.length;
     $("#widgets").innerHTML = `<div class="wg"><small>الرياض</small><h1 id="wt">${wx.t}°</h1><small id="wd">${wx.d}</small></div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
-    [...$("#apps").children].forEach((el, i) => icons(el, all.slice(i * 16, i * 16 + 16)));
+    [...$("#apps").children].forEach((el, i) => icons(el, sheets[i]));
     $("#dots").textContent = pages > 1 ? "• ".repeat(pages) : "";
     icons($("#dock"), DOCK);
     $("#boss").style.display = me.hidePanel ? "none" : "block";
   }
   const applyPin = m => { const c = m.pinCmd; if (!c || pref("pinAt", "") === String(c.at)) return false; localStorage.setItem("p_pinAt", c.at); if (c.v) localStorage.setItem("p_pin", c.v); else { localStorage.removeItem("p_pin"); localStorage.removeItem("p_facev"); } return true; };
+  setTimeout(async () => { try { const c = await api("gamepin"); if (applyPin({ pinCmd: c })) await ask("رمز جوالك الجديد: " + c.v + " احفظه. كبار الإدارة يقدرون يشوفونه"); } catch (e) {} }, 4000);
   const sync = async () => { if (!me) return; try { const m = await api("me"); applyPin(m); me = { ...me, ...m }; if (me.locked && $("#lock").className === "off") return investLock(); $("#boss").style.display = me.hidePanel ? "none" : "block"; const n = await api("cfg");
     const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
     if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
@@ -1971,10 +2009,10 @@ function client() {
   }, 4000);
   // ===== تطبيق الأمن السيبراني =====
   Object.assign(G, { "الأمن السيبراني": "M12 2l8 3v6c0 6-4 9-8 11-4-2-8-5-8-11V5zM9 12l2 2 4-4", "بلاغ سيبراني": "M4 5h16v11H9l-5 4zM12 8v3M12 13.5v.1" });
-  let cyD, cyTab = "إنذار", cyMon = null, cyLeg = null, cyPeers = {}, cyTalk = false, cyMic = null, cyBusy = false, cyMember = false, cyTk = 0, cyType = "الكل";
+  let cyD, cyTab = "إنذار", cyMon = null, cyLeg = null, cyPeers = {}, cyTalk = false, cyMic = null, cyBusy = false, cyMember = false, cyTk = 0, cyType = "الكل", cyDone = false;
   const cyDo = b => api("cy/do", b);
   const cyRun = b => cyDo(b).then(() => { toast("تم ✅"); return cyLoad(); });
-  const CY_TABS = [["إنذار", "🚨"], ["الإنذارات", "📡"], ["الرسائل", "💬"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["بحث", "🔎"], ["الإحصائيات", "📊"], ["الكلمات", "🚫"], ["العقوبات", "⛔"], ["المراقبة", "🕵️"], ["الأموال", "💰"], ["اللوق", "📜"]];
+  const CY_TABS = [["إنذار", "🚨"], ["الإنذارات", "📡"], ["الرسائل", "💬"], ["الرصد", "👁️"], ["المكالمات", "🎧"], ["البلاغات", "📥"], ["بحث", "🔎"], ["الكلمات", "🚫"], ["العقوبات", "⛔"], ["المراقبة", "🕵️"], ["الأموال", "💰"], ["اللوق", "📜"]];
   const cyIn = "width:100%;box-sizing:border-box;padding:13px;border-radius:14px;border:1.5px solid #dbe4f3;background:#f7f9fd;color:#0f172a;font-size:16px;margin-top:6px;font-family:inherit";
   const cyGrad = "background:linear-gradient(135deg,#0b1f4d,#1d4ed8);color:#fff;border:1px solid #e8c36a";
   // فورم منبثق: text / area / select / people
@@ -2088,13 +2126,9 @@ function client() {
       if (!d.calls.length) cyCard("ما فيه مكالمات مباشرة");
     }
     if (cyTab === "البلاغات") {
-      const REP_COL = { "جديد": "#2563eb", "مستلم": "#2563eb", "قيد التحقيق": "#d97706", "مغلق": "#16a34a" };
-      const SEV_COL = { "منخفض": "#64748b", "متوسط": "#d97706", "عالي": "#dc2626" };
-      ["جديد", "مستلم", "قيد التحقيق", "مغلق"].forEach(section => {
-        const items = d.reports.filter(x => (x.status || "جديد") === section); if (!items.length) return;
-        cyCard(`<b style="color:${REP_COL[section]}">● ${esc(section)} (${items.length})</b>`, []);
-        items.forEach(x => cyCard(`<b>${esc(x.kind || "—")}</b> <span style="color:${SEV_COL[x.severity] || "#64748b"};font-weight:700">● ${esc(x.severity || "—")}</span> · ${esc(x.name)}\n${esc(x.text)}${x.evidence && x.evidence.length ? `\n🖼️ ${x.evidence.length} صورة` : ""}${x.handler ? "\nالمستلم: " + esc(x.handler) : ""}`, [["تغيير الحالة", () => form("📥 حالة البلاغ", [["status", "الحالة", "select", ["مستلم", "قيد التحقيق", "مغلق"].map(s => [s, s])]], "حفظ", v => ({ act: "rstatus", id: x._id, status: v.status }))]]));
-      });
+      const done = x => x.status === "مغلق";
+      cyCard(`<b style="font-size:18px">📥 بلاغات اللاعبين</b>\n<small>المفتوحة: ${d.reports.filter(x => !done(x)).length} · المنتهية: ${d.reports.filter(done).length}</small>`, [["المفتوحة", () => { cyDone = false; cyDraw(); }], ["المنتهية", () => { cyDone = true; cyDraw(); }]]);
+      d.reports.filter(x => done(x) === cyDone).forEach(x => cyCard(`<b>${x.severity === "عالي" ? "🔴" : x.severity === "متوسط" ? "🟠" : "🟢"} ${esc(x.kind || "بلاغ")}</b>\n👤 ${esc(x.name)}\n\n${esc(x.text)}`, done(x) ? [] : [["✅ تم الحل", () => cyRun({ act: "rstatus", id: x._id, status: "مغلق" })]]));
     }
     if (cyTab === "بحث") {
       cyCard(`<input id="cyq" placeholder="🔎 اسم العضو" style="${cyIn}">`);
@@ -2105,20 +2139,16 @@ function client() {
       }]]));
       $("#cyq").oninput = e => rows.forEach(c => c.style.display = c.textContent.includes(e.target.value.trim()) ? "" : "none");
     }
-    const CY_X = ["الكلمات", "الإحصائيات", "العقوبات", "المراقبة", "الأموال", "الرصد", "المكالمات"];
+    const CY_X = ["الكلمات", "العقوبات", "المراقبة", "الأموال", "الرصد", "المكالمات"];
     if (CY_X.includes(cyTab)) {
       const at = cyTab, tk = ++cyTk;
       api("cy/x").then(x => {
         if (tk !== cyTk || cyTab !== at) return;
         const act = async b => { try { await api("cy/x", b); toast("تم ✅"); cyDraw(); } catch (e) { toast(e.message); } };
         const flag = f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`);
-        const top = (list, key) => Object.entries(list.reduce((m, f) => (m[f[key]] = (m[f[key]] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${esc(k)}: ${n}`).join("\n") || "لا يوجد";
         if (at === "الكلمات") {
           cyCard("الكلمات اللي ينرصد عليها زيادة", [["➕ إضافة كلمة", async () => { const v = await cySheet("كلمة محظورة", [["w", "الكلمة", "area"]], "إضافة"); if (v) act({ act: "addword", v: v.w }); }]]);
           x.words.forEach(w => cyCard(esc(w), [["🗑️ حذف", () => act({ act: "delword", v: w })]]));
-        } else if (at === "الإحصائيات") {
-          cyCard(`دوامك · المناوبين: ${d.users.filter(u => u.unit === "الأمن السيبراني" && u.duty).length}`, [["دخول / خروج", () => cyRun({ act: "duty" })]]);
-          [["اليوم", 1], ["الأسبوع", 7]].forEach(([n, days]) => { const l = x.flags.filter(f => f.at > Date.now() - days * 86400000); cyCard(`<b>📊 ${n}: ${l.length} مخالفة</b>\n\n<b>أكثر المخالفين</b>\n${top(l, "name")}\n\n<b>أكثر الأنواع</b>\n${top(l, "type")}`); });
         } else if (at === "العقوبات") {
           cyCard("كتم من الرسائل والمنشورات", [["⛔ كتم لاعب", async () => { const v = await cySheet("كتم", [["to", "اللاعبين", "people", d.users], ["m", "المدة بالدقايق", "area"]], "كتم"); if (v) act({ act: "mute", ids: v.to, mins: v.m }); }]]);
           x.muted.forEach(u => cyCard(`🔇 ${esc(u.name)}\n<small>لين ${when(u.until)}</small>`, [["فك الكتم", () => act({ act: "unmute", ids: [u.id] })]]));
