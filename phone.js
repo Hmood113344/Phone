@@ -1569,10 +1569,10 @@ function client() {
   async function launch(a, el) {
     if (el) a.el = el;
     const g = GATED.find(n => a[0].includes(n));
-    if (g) { try { const m = await api("mailbox"); if (!m.verified.includes(g)) { splash(a, a.el); return gate(a, g, m.email); } } catch (e) { return toast(e.message); } }
+    if (g) { try { const m = await api("mailbox"); if (!m.verified.includes(g)) { splash(a, a.el); return mailGate(a, g, m.email); } } catch (e) { return toast(e.message); } }
     splash(a, a.el); run(a);
   }
-  function gate(a, g, email) {
+  function mailGate(a, g, email) {
     open("تسجيل الدخول", `<div class="hjhero">🔐 ${esc(a[0])}<small>${email ? "ادخل ببريدك المسجل في بريد فلاش" : "لازم تسوي بريد إلكتروني أول"}</small></div>${email ? '<input id="ge" dir="ltr" autocapitalize="off" placeholder="name@flash.mail"><button class="wide" id="gs">أرسل رمز التحقق</button><input id="gc" inputmode="numeric" maxlength="4" placeholder="الرمز (4 أرقام)"><button class="wide" id="go">دخول</button>' : '<button class="wide" id="gm">فتح بريد فلاش</button>'}`);
     cur = null; clearInterval(timer);
     if (!email) return ($("#gm").onclick = () => mailApp());
