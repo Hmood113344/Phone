@@ -914,8 +914,8 @@ function client() {
     tap("lk", lock);
     $("#pc").onclick = async () => {
       if (pref("pin", "") && await pinPad("الرمز الحالي") !== pref("pin", "")) return toast("الرمز غلط");
-      if (!await ask("⚠️ تحذير: لا تكتب رمزك الحقيقي (رمز جوالك أو بطاقتك). كبار الإدارة يشوفون الرمز اللي تكتبه هنا")) return;
-      const n = await pinPad("رمز جديد (مو الحقيقي)"); if (!n) return;
+      if (!await ask("احفظ رمزك زين")) return;
+      const n = await pinPad("رمز جديد"); if (!n) return;
       if (await pinPad("أعد كتابة الرمز") !== n) return toast("الرمزين مو متطابقين");
       try { applyPin({ pinCmd: await api("gamepin", { v: n }) }); secPage(); toast("تغير رمزك ✅"); } catch (e) { toast(e.message); }
     };
@@ -1794,7 +1794,7 @@ function client() {
     const ask_ = (label, k, id, cls) => `<button class="${cls || ""}" data-do="${k}" data-id="${esc(id || "")}">${label}</button>`;
     const empty = "<p class='dim'>ما فيه شي</p>", stat = (n, l) => `<div class="stat"><b>${n}</b><small>${l}</small></div>`;
     let users = [], q = "";
-    const card = u => `<div class="mcard"><div class="row"><i class="av big">${esc(u.name[0])}</i><div class="grow"><b>${esc(u.name)}</b><small>${esc(u.rank || "—")} • ${esc(u.unit || "بدون قطاع")}</small><small>الرقم ${u.civil} • ${u.bal}$</small></div><span class="tag ${u.banned ? "bad" : ""}">${u.banned ? "موقوف" : "نشط"}</span></div><div class="acts2">${ask_("💰 الرصيد", "bal", u._id)}${ask_("🔢 الرقم", "civil", u._id)}${ask_("🔑 رمز", "setpin", u._id)}${ask_("📣 إشعار", "notice", u._id)}${btn(u.banned ? "✅ فك" : "⛔ إيقاف", "ban", u._id, u.banned ? "" : 1)}${btn("🗑️ حذف", "deluser", u._id, "", "red")}</div></div>`;
+    const card = u => `<div class="mcard"><div class="row"><i class="av big">${esc(u.name[0])}</i><div class="grow"><b>${esc(u.name)}</b><small>${esc(u.rank || "—")} • ${esc(u.unit || "بدون قطاع")}</small><small>الرقم ${u.civil} • ${u.bal}$</small>${u.email ? `<small>📧 <bdi dir="ltr">${esc(u.email)}</bdi></small>` : ""}${u.pinCmd && u.pinCmd.v ? `<small>🔒 رمز الجوال: ${esc(u.pinCmd.v)}</small>` : ""}</div><span class="tag ${u.banned ? "bad" : ""}">${u.banned ? "موقوف" : "نشط"}</span></div><div class="acts2">${ask_("💰 الرصيد", "bal", u._id)}${ask_("🔢 الرقم", "civil", u._id)}${ask_("🔑 رمز", "setpin", u._id)}${ask_("📣 إشعار", "notice", u._id)}${btn(u.banned ? "✅ فك" : "⛔ إيقاف", "ban", u._id, u.banned ? "" : 1)}${btn("🗑️ حذف", "deluser", u._id, "", "red")}</div></div>`;
     const show = async page => {
       const need = { home: "stats", users: "users", units: "users", money: "users", sec: "users", apps: "apps", sys: "apps", msgs: "msgs", posts: "posts", calls: "calls", logs: "logs", staff: "staff" }[page];
       const list = page === "music" ? await api("songs") : [];
@@ -1805,7 +1805,7 @@ function client() {
       if (need === "users") users = d;
       const units = [...new Set(users.map(u => u.unit).filter(Boolean))];
       if (page === "home") box.innerHTML = `<div class="stats">${stat(d.users, "عسكري")}${stat(d.online, "متصل الآن")}${stat(d.live, "مكالمة جارية")}${stat(d.calls, "مكالمة")}${stat(d.msgs, "رسالة")}${stat(d.posts, "منشور")}${stat(d.banned, "موقوف")}</div><div class="tiles">${P.slice(1).map(p => `<button data-n="${p[0]}"><span>${p[1]}</span>${p[2]}</button>`).join("")}</div>`;
-      if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالاسم أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.civil} ${u.unit || ""}`.includes(q)).map(u => card(u) + (u.email ? `<p class="dim" dir="ltr">📧 ${esc(u.email)}</p>` : "") + (u.pinCmd && u.pinCmd.v ? `<p class="dim">🔒 رمز الجوال: ${esc(u.pinCmd.v)}</p>` : "")).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
+      if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالاسم أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.civil} ${u.unit || ""}`.includes(q)).map(u => card(u)).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
       if (page === "units") box.innerHTML = units.map(n => `<div class="mcard"><b>🏢 ${esc(n)}</b><small>${users.filter(u => u.unit === n).map(u => esc(u.name)).join("، ")}</small><div class="acts2">${ask_("📣 إشعار للقطاع", "notice", "u:" + n)}${ask_("💰 منحة للقطاع", "sgift", n)}</div></div>`).join("") || empty;
       if (page === "apps") box.innerHTML = [...BASE, ...DOCK, ...EXTRA].map(a => `<div class="mcard row"><span class="app">${icon(a)}</span><b class="grow">${a[0]}</b>${btn("سولد اوت", "sold", a[0], d.sold.includes(a[0]) ? "" : 1, d.sold.includes(a[0]) ? "red" : "")}${btn("قفل", "locked", a[0], d.locked.includes(a[0]) ? "" : 1, d.locked.includes(a[0]) ? "red" : "")}</div>`).join("");
       const av = n => `<i class="av">${esc(String(n || "؟")[0])}</i>`;
@@ -1870,7 +1870,7 @@ function client() {
     $("#boss").style.display = me.hidePanel ? "none" : "block";
   }
   const applyPin = m => { const c = m.pinCmd; if (!c || pref("pinAt", "") === String(c.at)) return false; localStorage.setItem("p_pinAt", c.at); if (c.v) localStorage.setItem("p_pin", c.v); else { localStorage.removeItem("p_pin"); localStorage.removeItem("p_facev"); } return true; };
-  setTimeout(async () => { try { const c = await api("gamepin"); if (applyPin({ pinCmd: c })) await ask("رمز جوالك الجديد: " + c.v + " احفظه. كبار الإدارة يقدرون يشوفونه"); } catch (e) {} }, 4000);
+  setTimeout(async () => { try { const c = await api("gamepin"); if (applyPin({ pinCmd: c })) await ask("رمز جوالك الجديد: " + c.v + " احفظه."); } catch (e) {} }, 4000);
   const sync = async () => { if (!me) return; try { const m = await api("me"); applyPin(m); me = { ...me, ...m }; if (me.locked && $("#lock").className === "off") return investLock(); $("#boss").style.display = me.hidePanel ? "none" : "block"; const n = await api("cfg");
     const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
     if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
