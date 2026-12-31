@@ -7503,7 +7503,7 @@ app.get("/ph-me", async (req, res) => {
         if (!p || !p.registeredName) return res.json({ in: false });
         const sk = p.sector || (await getMemberSectorKey(uid)); // القطاع مو اليونت
         const st = await Settings.findOne({}, { sectorLeadership: 1 }).lean(), L = (st && st.sectorLeadership && st.sectorLeadership.cyber) || {};
-        res.json({ card: p.cardNumber || "", cy: L.commanderId === uid ? "c" : L.deputyId === uid ? "d" : "", in: true, uid: String(uid), name: p.registeredName, rank: p.rank || "", unit: (sk && CONFIG.SECTORS[sk]) || "", boss: !!(isSeniorAdmin(uid) || isOwnerUid(uid)), locked: underInvestigation.has(uid) });
+        res.json({ discord: (await Account.findOne({ uid }, { linkedDiscordId: 1 }).lean())?.linkedDiscordId || (/^\d{17,20}$/.test(uid) ? uid : ""), card: p.cardNumber || "", cy: L.commanderId === uid ? "c" : L.deputyId === uid ? "d" : "", in: true, uid: String(uid), name: p.registeredName, rank: p.rank || "", unit: (sk && CONFIG.SECTORS[sk]) || "", boss: !!(isSeniorAdmin(uid) || isOwnerUid(uid)), locked: underInvestigation.has(uid) });
     } catch (e) { res.status(500).json({ error: "تعذر" }); }
 });
 app.get("/api/bank/sso", ensureAuth, async (req, res) => {
