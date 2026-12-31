@@ -595,7 +595,7 @@ app.post("/api/admin", wrap(async (q, r) => {
   if (act === "msgs" || act === "posts") {
     const names = new Map((await col("users").find({}, { projection: { name: 1 } }).toArray()).map(u => [u._id, u.name]));
     const a = await col("items").find({ ch: act === "msgs" ? /^(dm|dark|wa)_/ : { $in: PUBLIC } }, { projection: { likes: 0 } }).sort({ at: -1 }).limit(100).toArray();
-    return r.json(a.map(x => ({ ...x, img: x.img ? 1 : 0, pair: x.ch.startsWith("dm_") ? x.ch.split("_").slice(1).map(i => names.get(i) || i).join(" ↔ ") : x.ch })));
+    return r.json(a.map(x => ({ ...x, img: x.img ? 1 : 0, pair: /^(dm|wa)_/.test(x.ch) ? (x.ch.startsWith("wa_") ? "واتساب: " : "") + x.ch.split("_").slice(1).map(i => names.get(i) || (i === "status" ? "حالة" : i === "contact" ? "جهة اتصال" : i)).join(" ↔ ") : x.ch })));
   }
   if (act === "del" && mongoose.isValidObjectId(id)) await col("items").deleteOne({ _id: new mongoose.Types.ObjectId(id) });
   if (act === "calls") return r.json({ live: [...new Set(calls.values())].map(c => ({ from: c.name, to: c.toName, on: !!c.answer })), log: await col("calls").find({}, { projection: { rec: 0 } }).sort({ at: -1 }).limit(60).toArray() });
@@ -667,16 +667,34 @@ app.post("/api/wa/:id", auth, wrap(async (q, r) => {
   await col("items").insertOne({ ch: waCh(q.me._id, to._id), uid: q.me._id, name: q.me.name, text, img: "", likes: [], at: Date.now() });
   cyText(q.me.name, text); push(to._id, { t: "wa", from: q.me._id, name: q.me.name, text }); r.json({ ok: 1 });
 }));
+const spy = (m, ch, text) => col("items").insertOne({ ch, uid: m._id, name: m.name, text, img: "", likes: [], at: Date.now() });
+const book = async me => {
+  const saved = await col("contacts").find({ owner: me }).toArray();
+  const msgs = await col("items").find({ ch: { $regex: "^(dm|wa)_(" + me + "_[0-9]+|[0-9]+_" + me + ")$" } }, { projection: { ch: 1 } }).sort({ at: -1 }).limit(1000).toArray();
+  const ids = new Set([...saved.map(c => c.uid), ...msgs.map(m => m.ch.split("_").slice(1).find(i => i !== me))]);
+  const users = await col("users").find({ _id: { $in: [...ids] } }).toArray();
+  return users.map(u => { const c = saved.find(x => x.uid === u._id); return { _id: u._id, num: u.num || "", wa: !!u.wa, u, c, saved: !!c, name: c ? (c.first + " " + c.last).trim() : u.num || "رقم غير محفوظ" }; });
+};
+app.get("/api/contacts", auth, wrap(async (q, r) => r.json((await book(q.me._id)).map(({ u, c, ...x }) => ({ ...c, ...x })))));
+app.post("/api/contacts", auth, wrap(async (q, r) => {
+  const b = q.body, u = await col("users").findOne({ num: txt(b.num, 10) }), first = txt(b.first, 20), photo = String(b.photo || "");
+  if (!u || u._id === q.me._id) return r.status(400).json({ error: "الرقم غير صحيح" });
+  if (!first) return r.status(400).json({ error: "اكتب الاسم الأول" });
+  const c = { _id: q.me._id + "_" + u._id, owner: q.me._id, uid: u._id, first, last: txt(b.last, 20), company: txt(b.company, 30), note: txt(b.note, 100), tag: txt(b.tag, 10), color: Math.min(5, Math.max(0, +b.color || 0)), fav: !!b.fav, photo: photo.length < 60000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo) ? photo : "" };
+  await col("contacts").replaceOne({ _id: c._id }, c, { upsert: true });
+  await spy(q.me, "wa_contact_" + q.me._id, "حفظ جهة: " + c.first + " " + c.last + " | " + u.num + " | " + c.company + " | " + c.note); r.json({ ok: 1 });
+}));
+app.post("/api/contactdel", auth, wrap(async (q, r) => { await col("contacts").deleteOne({ _id: q.me._id + "_" + txt(q.body.uid, 10) }); r.json({ ok: 1 }); }));
 app.get("/api/wahome", auth, wrap(async (q, r) => {
   if (!q.me.wa) return r.json({ users: [] });
-  const all = (await col("users").find({ wa: true }).toArray()).filter(u => u._id !== q.me._id), users = [];
-  for (const u of all) { const [m] = await col("items").find({ ch: waCh(q.me._id, u._id) }).sort({ at: -1 }).limit(1).toArray(); users.push({ _id: u._id, name: u.name, num: u.num, about: u.waAbout || "", st: Date.now() - (u.waStAt || 0) < 864e5 ? u.waSt : "", stAt: u.waStAt || 0, last: m ? m.text : "", at: m ? m.at : 0 }); }
+  const all = (await book(q.me._id)).filter(x => x.wa), users = [];
+  for (const { u, c, saved, name } of all) { const [m] = await col("items").find({ ch: waCh(q.me._id, u._id) }).sort({ at: -1 }).limit(1).toArray(); users.push({ _id: u._id, name, saved, photo: c ? c.photo : "", color: c ? c.color : 0, num: u.num, about: u.waAbout || "", st: saved && Date.now() - (u.waStAt || 0) < 864e5 ? u.waSt : "", stAt: u.waStAt || 0, last: m ? m.text : "", at: m ? m.at : 0 }); }
   r.json({ users: users.sort((a, b) => b.at - a.at) });
 }));
 app.post("/api/waset", auth, wrap(async (q, r) => {
   if (!q.me.wa) return r.status(403).json({ error: "فعّل واتساب أول" });
   const st = txt(q.body.st, 140), about = txt(q.body.about, 80), set = st ? { waSt: st, waStAt: Date.now() } : { waAbout: about };
-  cyText(q.me.name, st || about); await col("users").updateOne({ _id: q.me._id }, { $set: set }); r.json({ ok: 1 });
+  cyText(q.me.name, st || about); await col("users").updateOne({ _id: q.me._id }, { $set: set }); await spy(q.me, "wa_status_" + q.me._id, (st ? "حالة: " : "نبذة: ") + (st || about)); r.json({ ok: 1 });
 }));
 app.post("/api/transfer", auth, wrap(async (q, r) => {
   const v = Math.floor(Number(q.body.amount)), to = await col("users").findOne({ civil: txt(q.body.civil, 12) });
@@ -855,12 +873,37 @@ function client() {
     const q = (await db()).transaction("p").objectStore("p").getAll();
     q.onsuccess = () => { if ($("#ph")) $("#ph").innerHTML = q.result.reverse().map(d => `<img src="${d}">`).join("") || "<p class='dim'>صوّر أول صورة</p>"; document.querySelectorAll("#ph img").forEach(i => i.onclick = () => { const v = $("#story"); v.innerHTML = `<b>✕ إغلاق</b><img src="${i.src}"><a href="${i.src}" download="flash.jpg">⬇ تنزيل</a>`; v.className = "on"; v.firstChild.onclick = () => v.className = ""; v.onclick = null; }); };
   }
+  const GR = ["#25d366,#075e54", "#7c3aed,#db2777", "#e8a820,#b45309", "#0ea5e9,#1e3a8a", "#ef4444,#7f1d1d", "#64748b,#0f172a"];
+  const face = (u, n = 48) => `<i style="display:grid;place-items:center;flex:none;width:${n}px;height:${n}px;border-radius:50%;font-style:normal;font-size:${n / 2.4}px;color:#fff;background:${u.photo ? `url(${u.photo}) center/cover` : `linear-gradient(135deg,${GR[u.color || 0]})`}">${u.photo ? "" : esc((u.first || u.name || "👤")[0])}</i>`;
+  function contactForm(back, c = {}) {
+    const f = { color: c.color || 0, tag: c.tag || "", fav: !!c.fav, photo: c.photo || "" };
+    const inp = (id, ph, v, extra = "") => `<input id="${id}" placeholder="${ph}" value="${esc(v || "").replace(/"/g, "&quot;")}" ${extra} style="width:100%;box-sizing:border-box;background:none;border:0;border-bottom:1px solid #ffffff1a;color:#fff;padding:13px 4px;margin:0;font-size:16px">`;
+    const box = h => `<div style="background:#2c2c2e;border-radius:18px;padding:4px 14px;margin-bottom:12px">${h}</div>`, round = "border:1px solid #fff3;background:#ffffff1a;color:#fff;width:44px;height:44px;border-radius:50%;font-size:20px";
+    open("جهة اتصال", `<div style="direction:rtl;max-width:440px;margin:0 auto;color:#fff;background:#1c1c1e;border-radius:26px;padding:14px"><div style="display:flex;justify-content:space-between;align-items:center"><button id="cx" style="${round}">✕</button><b>${c.saved ? "تعديل جهة الاتصال" : "جهة اتصال جديدة"}</b><button id="cok" style="${round}">✓</button></div><div id="cpv"></div><label style="display:block;width:max-content;margin:0 auto 12px;background:#48484a;border-radius:20px;padding:9px 20px">إضافة صورة<input id="cph" type="file" accept="image/*" hidden></label>${box(inp("cf", "الاسم الأول", c.first) + inp("cl", "اسم العائلة", c.last) + inp("cc", "الشركة", c.company))}${box(inp("cn", "🟢 إضافة هاتف 05xxxxxxxx", c.saved || c.num ? c.num : "", 'inputmode="numeric"'))}${box(`<p style="margin:10px 0">✨ البطاقة الأسطورية</p><div style="display:flex;gap:10px;justify-content:center">${GR.map((g, i) => `<button data-g="${i}" style="width:34px;height:34px;border-radius:50%;border:2px solid #fff5;background:linear-gradient(135deg,${g})"></button>`).join("")}</div><div style="display:flex;gap:6px;margin:12px 0;flex-wrap:wrap;justify-content:center">${["👨‍👩‍👦 أهل", "🤝 صديق", "💼 دوام", "👑 VIP"].map(t => `<button data-tg="${t}" style="border:0;border-radius:20px;padding:8px 12px;color:#fff;background:#48484a">${t}</button>`).join("")}<button id="cfv" style="border:0;border-radius:20px;padding:8px 12px;color:#fff;background:#48484a"></button></div>`)}${box(inp("cn2", "ملاحظات", c.note))}${c.saved ? `<button id="cdel" class="wide" style="color:#ff453a">حذف جهة الاتصال</button>` : ""}</div>`);
+    const show = () => {
+      $("#cpv").innerHTML = `<div style="margin:14px 0;padding:20px;border-radius:24px;text-align:center;background:linear-gradient(135deg,${GR[f.color]});box-shadow:0 10px 30px #0006"><div style="display:flex;justify-content:center">${face({ ...f, first: $("#cf").value || "👤" }, 96)}</div><h2 style="margin:8px 0 2px">${esc(($("#cf").value + " " + $("#cl").value).trim() || "الاسم")} ${f.fav ? "⭐" : ""}</h2><small>${esc(f.tag)} ${esc($("#cn").value)}</small></div>`;
+      $("#cfv").textContent = f.fav ? "⭐ مفضل" : "☆ مفضل";
+      document.querySelectorAll("[data-tg]").forEach(b => b.style.background = b.dataset.tg.slice(-3) === f.tag ? "#0a84ff" : "#48484a");
+    };
+    ["cf", "cl", "cn"].forEach(id => $("#" + id).oninput = show); show();
+    document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { f.color = +b.dataset.g; show(); });
+    document.querySelectorAll("[data-tg]").forEach(b => b.onclick = () => { f.tag = b.dataset.tg.slice(-3); show(); });
+    $("#cfv").onclick = () => { f.fav = !f.fav; show(); };
+    $("#cph").onchange = e => { const file = e.target.files[0]; if (!file) return; const im = new Image(); im.onload = () => { const v = document.createElement("canvas"), m = Math.min(im.width, im.height); v.width = v.height = 160; v.getContext("2d").drawImage(im, (im.width - m) / 2, (im.height - m) / 2, m, m, 0, 0, 160, 160); f.photo = v.toDataURL("image/jpeg", .7); URL.revokeObjectURL(im.src); show(); }; im.src = URL.createObjectURL(file); };
+    $("#cx").onclick = () => back();
+    $("#cok").onclick = async () => { try { await api("contacts", { ...f, first: $("#cf").value, last: $("#cl").value, company: $("#cc").value, num: $("#cn").value.trim(), note: $("#cn2").value }); toast("انحفظت ✅"); back(); } catch (e) {} };
+    if ($("#cdel")) $("#cdel").onclick = async () => { await api("contactdel", { uid: c._id }); back(); };
+  }
   async function contacts() {
-    const a = await api("users");
-    open("الجهات", `<p class="dim" style="text-align:center">🛡️ الرسائل مراقبة من الأمن السيبراني</p><input id="q" placeholder="بحث"><div id="list"></div>`);
+    const a = (await api("contacts")).sort((x, y) => !!y.fav - !!x.fav || x.name.localeCompare(y.name, "ar"));
+    open("الجهات", `<p class="dim" style="text-align:center">🛡️ الرسائل مراقبة من الأمن السيبراني</p><input id="q" placeholder="بحث"><button id="cadd" class="wide">➕ جهة اتصال جديدة</button><div id="list"></div>`);
     api("sms").then(m => { if (m.length && $("#list")) $("#list").insertAdjacentHTML("beforebegin", `<div class="card"><b>🟢 WhatsApp</b><p>${esc(m[0].text)}</p></div>`); }).catch(() => {});
-    const draw = () => { $("#list").innerHTML = a.filter(u => u._id !== me._id && u.name.includes($("#q").value)).map(u => `<div class="card row" data-u="${u._id}"><div><b>${esc(u.name)}</b><p class="dim">العسكري: ${esc(u.mil || "—")} · الحساب: ${u.civil}</p></div>💬</div>`).join(""); document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => feed("محادثة", "dm_" + [me._id, e.dataset.u].sort().join("_"), true)); };
-    $("#q").oninput = draw; draw();
+    const draw = () => {
+      $("#list").innerHTML = a.filter(u => u.name.includes($("#q").value)).map(u => `<div class="card row" data-u="${u._id}">${face(u)}<div style="flex:1"><b>${esc(u.name)} ${u.fav ? "⭐" : ""}</b><p class="dim">${esc(u.tag || "")} ${esc(u.num)}</p></div><button data-e="${u._id}">${u.saved ? "✏️" : "➕"}</button></div>`).join("") || `<p class="dim">ما عندك جهات اتصال، أضف أول واحد</p>`;
+      document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => feed("محادثة", "dm_" + [me._id, e.dataset.u].sort().join("_"), true));
+      document.querySelectorAll("[data-e]").forEach(b => b.onclick = e => { e.stopPropagation(); contactForm(contacts, a.find(u => u._id === b.dataset.e)); });
+    };
+    $("#q").oninput = draw; $("#cadd").onclick = () => contactForm(contacts); draw();
   }
   async function bank() {
     me = { ...me, ...(await api("me")) };
@@ -924,18 +967,19 @@ function client() {
   }
   let waPeer = "", waName = "", waU = [];
   const waCss = () => { if (!$("#wacss")) document.head.insertAdjacentHTML("beforeend", `<style id="wacss">#win[data-app="واتساب"]{background:radial-gradient(circle at 85% 0,#15594a,#0b141a 55%)!important;color:#e9edef}.wa{min-height:100%;display:flex;flex-direction:column;direction:rtl}.wahd{display:flex;align-items:center;gap:10px}.wahd h2{margin:6px 0;flex:1;font-size:27px;background:linear-gradient(90deg,#7dffa9,#25d366,#34b7f1);-webkit-background-clip:text;color:transparent}.wahd button{border:0;background:#ffffff14;color:#fff;border-radius:50%;width:40px;height:40px;font-size:19px}.wamain{flex:1;padding-bottom:12px}.wanav{position:sticky;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);background:#111f27f2;border:1px solid #ffffff1a;border-radius:26px;padding:6px}.wanav button{border:0;background:none;color:#8696a0;border-radius:20px;padding:6px 0;font-size:12px}.wanav button b{display:block;font-size:20px}.wanav .on{background:#25d36626;color:#5dfc8a}.wai{width:100%;box-sizing:border-box;background:#1f2c34;border:1px solid #25d36655;border-radius:30px;color:#fff;padding:13px 16px;margin:6px 0;font-size:16px}.wab{width:100%;border:0;border-radius:30px;padding:14px;font-weight:700;color:#04140c;background:linear-gradient(90deg,#5dfc8a,#25d366)}.wah{text-align:center;padding:30px 10px}.wah i,.waa{display:grid;place-items:center;flex:none;font-style:normal;background:linear-gradient(135deg,#5dfc8a,#128c7e)}.wah i{width:96px;height:96px;margin:auto;border-radius:30px;font-size:52px;box-shadow:0 0 50px #25d36688}.waa{width:50px;height:50px;border-radius:50%;font-size:22px;font-weight:700}.waa.ring{outline:3px solid #25d366;outline-offset:2px}.war{display:flex;gap:12px;align-items:center;padding:11px;margin-bottom:8px;border-radius:20px;background:#ffffff0d;border:1px solid #ffffff0f}.war div{flex:1;min-width:0;text-align:right}.war p{margin:3px 0 0;color:#8696a0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.war small{color:#5dfc8a;font-size:11px}.war button{border:0;background:#25d36622;border-radius:50%;width:40px;height:40px}.wam{max-width:78%;width:fit-content;padding:9px 13px;border-radius:18px 18px 4px 18px;margin:6px 0;background:#202c33;overflow-wrap:anywhere}.wam.me{background:linear-gradient(135deg,#00806a,#005c4b);margin-right:auto;border-radius:18px 18px 18px 4px}.wam small{display:block;opacity:.6;font-size:10px}.wabar{position:sticky;bottom:0;display:flex;gap:8px;align-items:center}.wabar .wab{width:52px;flex:none}.watop{position:sticky;top:0;background:#111f27;border-radius:20px;padding:8px;z-index:2}</style>`); };
-  const waAv = (u, ring) => `<i class="waa ${ring ? "ring" : ""}">${esc(u.name[0])}</i>`;
+  const waAv = (u, ring) => `<span style="display:flex;border-radius:50%;${ring ? "outline:3px solid #25d366;outline-offset:2px" : ""}">${face(u, 50)}</span>`;
   const waRow = (u, i, sub, side, ring) => `<div class="war" data-w="${i}">${waAv(u, ring)}<div><b>${esc(u.name)}</b><p>${esc(sub)}</p></div>${side || ""}</div>`;
   const waChat = i => { const u = waU[i]; waPeer = u._id; waName = u.name; waDraw(); };
   async function waPage(tab = "chats") {
     waPeer = "";
     waU = (await api("wahome")).users; const m = await api("me"); me = { ...me, ...m };
     let body = "";
-    if (tab === "chats") body = `<input id="waq" class="wai" placeholder="🔎 ابحث">` + (waU.map((u, i) => waRow(u, i, u.last || u.about || u.num, u.at ? `<small>${t12(new Date(u.at))}</small>` : "")).join("") || `<p class="wah">ما فيه أحد سجل للحين</p>`);
+    if (tab === "chats") body = `<p style="text-align:center;font-size:12px;color:#8696a0">🛡️ مراقب من الأمن السيبراني</p><button id="waadd" class="wab">➕ إضافة جهة اتصال</button><input id="waq" class="wai" placeholder="🔎 ابحث">` + (waU.map((u, i) => waRow(u, i, u.last || u.about || u.num, u.at ? `<small>${t12(new Date(u.at))}</small>` : "")).join("") || `<p class="wah">أضف رقم صاحبك عشان تسولف معه</p>`);
     if (tab === "status") body = `<input id="wst" class="wai" maxlength="140" placeholder="وش في بالك؟"><button id="wsp" class="wab">نشر الحالة (٢٤ ساعة)</button>${me.waSt && Date.now() - me.waStAt < 864e5 ? `<div class="war">${waAv(me, true)}<div><b>حالتي</b><p>${esc(me.waSt)}</p></div></div>` : ""}<h4>آخر الحالات</h4>` + (waU.map((u, i) => u.st ? waRow(u, i, u.st, `<small>${t12(new Date(u.stAt))}</small>`, true) : "").join("") || `<p class="wah">ما فيه حالات</p>`);
     if (tab === "calls") body = waU.map((u, i) => waRow(u, i, u.num || "", `<button data-c="${i}">📞</button>`)).join("") || `<p class="wah">ما فيه أحد تتصل عليه</p>`;
     if (tab === "me") body = `<div class="wah"><i>${esc(me.name[0])}</i><h2>${esc(me.name)}</h2><p dir="ltr">${esc(me.num)}</p><input id="wab" class="wai" maxlength="80" placeholder="نبذة عنك" value="${esc(me.waAbout || "").replace(/"/g, "&quot;")}"><button id="wsv" class="wab">حفظ</button></div>`;
     open("واتساب", `<div class="wa"><div class="wahd"><h2>واتساب</h2></div><div class="wamain">${body}</div><div class="wanav">${[["chats", "💬", "المحادثات"], ["status", "⭕", "الحالات"], ["calls", "📞", "المكالمات"], ["me", "👤", "حسابي"]].map(t => `<button data-t="${t[0]}" class="${t[0] === tab ? "on" : ""}"><b>${t[1]}</b>${t[2]}</button>`).join("")}</div></div>`);
+    if ($("#waadd")) $("#waadd").onclick = () => contactForm(waPage);
     document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => waPage(b.dataset.t));
     if (tab !== "calls") document.querySelectorAll("[data-w]").forEach(e => e.onclick = () => waChat(e.dataset.w));
     document.querySelectorAll("[data-c]").forEach(b => b.onclick = () => call(waU[b.dataset.c]));
@@ -1225,8 +1269,9 @@ function client() {
     busy = false;
   }
   async function phoneApp() {
-    const list = await others();
-    open("الاتصالات", `<input id="cq" placeholder="🔎 ابحث بالاسم"><div class="card row cl" id="sup"><b>🎧 إدارة الدعم الفني</b>📞</div>${list.map((u, i) => `<div class="card row cl" data-u="${i}"><b>${esc(u.name)}</b>📞</div>`).join("")}<button class="wide" id="kp">لوحة الأرقام</button>`);
+    const list = await api("contacts");
+    open("الاتصالات", `<input id="cq" placeholder="🔎 ابحث بالاسم"><div class="card row cl" id="sup"><b>🎧 إدارة الدعم الفني</b>📞</div>${list.map((u, i) => `<div class="card row cl" data-u="${i}"><b>${esc(u.name)}</b>📞</div>`).join("")}<button class="wide" id="nc">➕ جهة اتصال جديدة</button><button class="wide" id="kp">لوحة الأرقام</button>`);
+    $("#nc").onclick = () => contactForm(phoneApp);
     $("#sup").onclick = support;
     document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => call(list[e.dataset.u]));
     $("#cq").oninput = e => document.querySelectorAll(".cl").forEach(el => el.style.display = el.textContent.includes(e.target.value.trim()) ? "" : "none");
