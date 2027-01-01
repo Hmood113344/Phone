@@ -595,7 +595,7 @@ app.post("/api/admin", wrap(async (q, r) => {
   if (act === "msgs" || act === "posts") {
     const names = new Map((await col("users").find({}, { projection: { name: 1 } }).toArray()).map(u => [u._id, u.name]));
     const a = await col("items").find({ ch: act === "msgs" ? /^(dm|dark|wa)_/ : { $in: PUBLIC } }, { projection: { likes: 0 } }).sort({ at: -1 }).limit(100).toArray();
-    return r.json(a.map(x => ({ ...x, img: x.img ? 1 : 0, pair: /^(dm|wa)_/.test(x.ch) ? (x.ch.startsWith("wa_") ? "واتساب: " : "") + x.ch.split("_").slice(1).map(i => names.get(i) || (i === "status" ? "حالة" : i === "contact" ? "جهة اتصال" : i)).join(" ↔ ") : x.ch })));
+    return r.json(a.map(x => ({ ...x, img: x.img ? 1 : 0, pair: /^(dm|wa)_/.test(x.ch) ? (x.ch.startsWith("wa_") ? "واتساب: " : "") + x.ch.split("_").slice(1).map(i => names.get(i) || (i === "grp" ? "قروب" : i === "status" ? "حالة" : i === "contact" ? "جهة اتصال" : i)).join(" ↔ ") : x.ch })));
   }
   if (act === "del" && mongoose.isValidObjectId(id)) await col("items").deleteOne({ _id: new mongoose.Types.ObjectId(id) });
   if (act === "calls") return r.json({ live: [...new Set(calls.values())].map(c => ({ from: c.name, to: c.toName, on: !!c.answer })), log: await col("calls").find({}, { projection: { rec: 0 } }).sort({ at: -1 }).limit(60).toArray() });
@@ -685,6 +685,54 @@ app.post("/api/contacts", auth, wrap(async (q, r) => {
   await spy(q.me, "wa_contact_" + q.me._id, "حفظ جهة: " + c.first + " " + c.last + " | " + u.num + " | " + c.company + " | " + c.note); r.json({ ok: 1 });
 }));
 app.post("/api/contactdel", auth, wrap(async (q, r) => { await col("contacts").deleteOne({ _id: q.me._id + "_" + txt(q.body.uid, 10) }); r.json({ ok: 1 }); }));
+const grp = async (me, u) => {
+  const g = (await col("groups").findOne({ _id: u })) || { _id: u, roles: {}, kicked: [], muted: [], log: [] };
+  const role = g.roles[me._id] || "", ok = !!u && ((me.unit === u && !g.kicked.includes(me._id)) || !!me.boss);
+  return { g, role, ok, chief: !!me.boss || role === "قائد" || role === "نائب", staff: !!me.boss || !!role };
+};
+app.get("/api/groups", auth, wrap(async (q, r) => {
+  const units = q.me.boss ? await col("users").distinct("unit") : [q.me.unit], out = [];
+  for (const u of units.filter(Boolean)) if ((await grp(q.me, u)).ok) out.push(u);
+  r.json(out);
+}));
+app.get("/api/g/:u", auth, wrap(async (q, r) => {
+  const x = await grp(q.me, q.params.u); if (!x.ok) return r.status(403).json({ error: "مو من أعضاء القروب" });
+  const members = (await col("users").find({ unit: q.params.u }).toArray()).map(m => ({ _id: m._id, name: m.name, rank: m.rank || "", role: x.g.roles[m._id] || "", out: x.g.kicked.includes(m._id), mute: x.g.muted.includes(m._id) }));
+  const msgs = await col("items").find({ ch: "wa_grp_" + q.params.u }).sort({ at: -1 }).limit(60).toArray();
+  r.json({ ...x, ok: 1, boss: !!q.me.boss, members, msgs });
+}));
+app.post("/api/g/:u", auth, wrap(async (q, r) => {
+  const u = q.params.u, { g, ok, chief, staff } = await grp(q.me, u), a = q.body.a, id = txt(q.body.id, 10), text = txt(q.body.text, 400), no = e => r.status(403).json({ error: e });
+  if (!ok) return no("مو من أعضاء القروب");
+  const flip = l => l.includes(id) ? l.filter(i => i !== id) : [...l, id];
+  const who = async () => ((await col("users").findOne({ _id: id, unit: u })) || {}).name;
+  const note = t => { g.log = [q.me.name + " " + t, ...(g.log || [])].slice(0, 30); };
+  let say = "";
+  if (a === "send" || a === "urgent") {
+    if (!text || g.muted.includes(q.me._id) || (g.only && !staff) || (a === "urgent" && !staff)) return no("ما تقدر ترسل الحين");
+    if (Date.now() - (last.get(q.me._id) || 0) < 1000) return no("شوي شوي"); last.set(q.me._id, Date.now()); say = (a === "urgent" ? "🚨 " : "") + text; cyText(q.me.name, text);
+  } else if (a === "here") { if (g.att && !g.att.ids.includes(q.me._id)) g.att.ids.push(q.me._id); }
+  else if (a === "att" && staff) { g.att = { at: Date.now(), ids: [] }; say = "📋 بدأ التحضير، اضغط «حاضر»"; }
+  else if (a === "pin" && staff) g.pin = text;
+  else if (a === "only" && staff) g.only = !g.only;
+  else if (a === "mute" && staff) { const n = await who(); if (!n || (g.roles[id] && !chief)) return no("ما تقدر"); g.muted = flip(g.muted); note("كتم/فك كتم " + n); }
+  else if (a === "kick" && chief) { const n = await who(); if (!n) return no("ما فيه"); g.kicked = flip(g.kicked); delete g.roles[id]; note("طرد/رجّع " + n); }
+  else if (a === "role" && q.me.boss) { const n = await who(), v = ["قائد", "نائب", "مسؤول الأفراد"].includes(q.body.v) ? q.body.v : ""; if (!n) return no("ما فيه"); if (v) g.roles[id] = v; else delete g.roles[id]; note("عيّن " + n + " " + (v || "عضو")); }
+  else return no("ما عندك صلاحية");
+  await col("groups").replaceOne({ _id: u }, g, { upsert: true });
+  if (say) {
+    await col("items").insertOne({ ch: "wa_grp_" + u, uid: q.me._id, name: q.me.name, text: say, urgent: a === "urgent", img: "", likes: [], at: Date.now() });
+    for (const m of await col("users").find({ unit: u }).toArray()) if (m._id !== q.me._id && !g.kicked.includes(m._id)) push(m._id, { t: "wa", from: "g:" + u, name: u, text: say });
+  }
+  r.json({ ok: 1 });
+}));
+app.get("/api/calllog", auth, wrap(async (q, r) => r.json(await col("calls").find({ $or: [{ by: q.me._id }, { to: q.me.name }] }).sort({ at: -1 }).limit(40).toArray())));
+app.get("/api/photos", auth, wrap(async (q, r) => r.json(await col("photos").find({ owner: q.me._id }).sort({ at: -1 }).limit(30).toArray())));
+app.post("/api/photos", auth, wrap(async (q, r) => {
+  if (q.body.del) await col("photos").deleteOne({ owner: q.me._id, at: +q.body.del });
+  else { const d = String(q.body.img || ""); if (d.length > 95000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(d)) return r.status(400).json({ error: "الصورة كبيرة" }); await col("photos").insertOne({ owner: q.me._id, img: d, at: Date.now() }); }
+  r.json({ ok: 1 });
+}));
 app.get("/api/wahome", auth, wrap(async (q, r) => {
   if (!q.me.wa) return r.json({ users: [] });
   const all = (await book(q.me._id)).filter(x => x.wa), users = [];
@@ -970,15 +1018,68 @@ function client() {
   const waAv = (u, ring) => `<span style="display:flex;border-radius:50%;${ring ? "outline:3px solid #25d366;outline-offset:2px" : ""}">${face(u, 50)}</span>`;
   const waRow = (u, i, sub, side, ring) => `<div class="war" data-w="${i}">${waAv(u, ring)}<div><b>${esc(u.name)}</b><p>${esc(sub)}</p></div>${side || ""}</div>`;
   const waChat = i => { const u = waU[i]; waPeer = u._id; waName = u.name; waDraw(); };
+  const gApi = (u, body) => api("g/" + encodeURIComponent(u), body);
+  const gAct = async (u, body, then) => { try { await gApi(u, body); then(u); } catch (e) {} };
+  async function gDraw(u) {
+    const d = await gApi(u), g = d.g; waPeer = "g:" + u;
+    if (!$(`#gm[data-u="${u}"]`)) {
+      open("واتساب", `<div class="wa"><div class="wahd watop"><button id="wbk">›</button><h2 id="gn" style="cursor:pointer;font-size:20px">👥 ${esc(u)}</h2></div><div id="gm" class="wamain" data-u="${esc(u)}"></div><div class="wabar"><input id="wt2" class="wai" maxlength="400" placeholder="اكتب رسالة">${d.staff ? `<button id="gu" class="wab" style="background:#ff453a">🚨</button>` : ""}<button id="ws" class="wab">➤</button></div></div>`);
+      $("#wbk").onclick = () => waPage(); $("#gn").onclick = () => gInfo(u);
+      const send = a => { const text = $("#wt2").value.trim(); if (text) gAct(u, { a, text }, () => { $("#wt2").value = ""; gDraw(u); }); };
+      $("#ws").onclick = () => send("send"); if ($("#gu")) $("#gu").onclick = () => send("urgent");
+    }
+    $("#gm").innerHTML = (g.pin ? `<div class="war">📌 ${esc(g.pin)}</div>` : "") + (g.att && Date.now() - g.att.at < 36e5 ? `<button id="gh" class="wab">✋ حاضر (${g.att.ids.length})</button>` : "") + d.msgs.reverse().map(x => `<div class="wam ${x.uid === me._id ? "me" : ""}" ${x.urgent ? 'style="background:#a11"' : ""}><b style="font-size:12px;color:#7dffa9">${esc(x.name)}</b><br>${esc(x.text)}<small>${t12(new Date(x.at))}</small></div>`).join("");
+    if ($("#gh")) $("#gh").onclick = () => gAct(u, { a: "here" }, gDraw);
+    $("#ws").scrollIntoView({ block: "end" });
+  }
+  async function gInfo(u) {
+    const d = await gApi(u), g = d.g, on = d.members.filter(m => !m.out), card = h => `<div style="background:#ffffff0d;border-radius:20px;padding:6px 12px;margin:10px 0">${h}</div>`;
+    const btn = (a, t, id = "") => `<button data-a="${a}" data-id="${id}" style="border:0;border-radius:14px;padding:9px 11px;margin:3px;background:#25d36622;color:#7dffa9">${t}</button>`;
+    const row = m => `<div style="padding:9px 0;border-bottom:1px solid #ffffff12"><b>${esc(m.name)}</b> <small style="color:#ffd166">${esc(m.role)}</small> ${m.mute ? "🔇" : ""}<br><small>${esc(m.rank)}</small><div>${m._id === me._id ? "" : (d.staff ? btn("mute", m.mute ? "فك الكتم" : "كتم", m._id) : "") + (d.chief ? btn("kick", m.out ? "رجّعه" : "طرد", m._id) : "")}${d.boss && !m.out ? `<select data-r="${m._id}" style="width:auto">${["", "قائد", "نائب", "مسؤول الأفراد"].map(v => `<option value="${v}" ${v === m.role ? "selected" : ""}>${v || "عضو"}</option>`).join("")}</select>` : ""}</div></div>`;
+    const missing = g.att ? on.filter(m => !g.att.ids.includes(m._id)).map(m => m.name) : [];
+    waPeer = "";
+    open("واتساب", `<div class="wa"><div class="wahd"><button id="wbk">›</button></div><div class="wah" style="background:linear-gradient(135deg,#128c7e,#1e3a8a);border-radius:26px"><i>🛡️</i><h2>قطاع ${esc(u)}</h2><small>قروب معتمد ✅ · ${on.length} عضو</small></div><div style="text-align:center">${d.staff ? btn("att", "📋 تحضير") + btn("pin", "📌 تثبيت") + btn("only", g.only ? "📢 افتح للكل" : "📢 الإشراف بس") : ""}</div>${d.staff && g.att ? card(`<p>ما حضر: ${esc(missing.join("، ") || "الكل حاضر ✅")}</p>`) : ""}${card(`<h4>⭐ الإشراف</h4>` + (on.filter(m => m.role).map(row).join("") || "<p>ما تعيّن أحد</p>"))}${card(`<h4>👥 الأعضاء</h4>` + on.filter(m => !m.role).map(row).join(""))}${d.chief ? card(`<h4>🚫 المطرودين</h4>` + d.members.filter(m => m.out).map(row).join("")) : ""}${d.staff ? card(`<h4>🧾 السجل</h4>${(g.log || []).map(l => `<p>${esc(l)}</p>`).join("")}`) : ""}<p style="text-align:center;color:#8696a0">🛡️ مراقب من الأمن السيبراني</p></div>`);
+    $("#wbk").onclick = () => gDraw(u);
+    document.querySelectorAll("[data-a]").forEach(b => b.onclick = () => { const a = b.dataset.a; let text = ""; if (a === "pin") { contactPin(u); return; } gAct(u, { a, id: b.dataset.id, text }, gInfo); });
+    document.querySelectorAll("[data-r]").forEach(e => e.onchange = () => gAct(u, { a: "role", id: e.dataset.r, v: e.value }, gInfo));
+  }
+  function contactPin(u) {
+    open("تثبيت رسالة", `<input id="pt" maxlength="200" placeholder="تعليمات القطاع"><button id="pg" class="wide">📌 تثبيت</button>`);
+    $("#pg").onclick = () => gAct(u, { a: "pin", text: $("#pt").value }, gInfo);
+  }
+  async function callLog() {
+    const a = await api("calllog");
+    open("سجل المكالمات", a.map(c => `<div class="card row"><div><b>${c.by === me._id ? "↗️ " + esc(c.to) : "↙️ " + esc(c.from)}</b><p class="dim">${new Date(c.at).toLocaleDateString("ar-SA-u-ca-gregory")} · ${t12(new Date(c.at))}</p></div></div>`).join("") || `<p class="dim">ما فيه مكالمات</p>`);
+  }
+  async function wallet() {
+    const m = await api("me"); me = { ...me, ...m };
+    const C = [["🪪 الهوية", "الرقم " + me.civil, "#0f766e,#134e4a"], ["🎖️ البطاقة العسكرية", (me.rank || "عسكري") + " · " + (me.unit || "بدون قطاع"), "#b45309,#451a03"], ["📱 شريحة MOI", me.num, "#6d28d9,#1e1b4b"]];
+    open("المحفظة", C.map((c, i) => `<div data-k="${i}" style="background:linear-gradient(135deg,${c[2]});color:#fff;border-radius:22px;padding:22px;margin-bottom:12px"><small>${c[0]}</small><h2>${esc(me.name)}</h2><b>${esc(c[1])}</b></div>`).join(""));
+    document.querySelectorAll("[data-k]").forEach(e => e.onclick = () => popup(e.innerHTML, "card150"));
+  }
+  async function camera() {
+    const a = await api("photos");
+    open("الكاميرا", `<label class="wide" style="display:block;text-align:center">📷 صوّر<input id="cam" type="file" accept="image/*" capture="environment" hidden></label><label class="wide" style="display:block;text-align:center">🖼️ أضف من جهازك<input id="pick" type="file" accept="image/*" hidden></label><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px">${a.map((x, i) => `<img data-i="${i}" src="${x.img}" style="width:100%;aspect-ratio:1;object-fit:cover">`).join("")}</div>`);
+    const add = e => { const f = e.target.files[0]; if (!f) return; const im = new Image(); im.onload = async () => { const v = document.createElement("canvas"), k = Math.min(1, 480 / Math.max(im.width, im.height)); v.width = im.width * k; v.height = im.height * k; v.getContext("2d").drawImage(im, 0, 0, v.width, v.height); URL.revokeObjectURL(im.src); await api("photos", { img: v.toDataURL("image/jpeg", .6) }); camera(); }; im.src = URL.createObjectURL(f); };
+    $("#cam").onchange = add; $("#pick").onchange = add;
+    document.querySelectorAll("[data-i]").forEach(e => e.onclick = () => { const x = a[e.dataset.i]; open("الاستديو", `<img src="${x.img}" style="width:100%;border-radius:16px"><button id="pb" class="wide">رجوع</button><button id="pd" class="wide">🗑️ حذف</button>`); $("#pb").onclick = camera; $("#pd").onclick = async () => { await api("photos", { del: x.at }); camera(); }; });
+  }
+  setInterval(() => {
+    const l = $("#lock"); if (!l) return;
+    let box = $("#lnt");
+    if (!box) { l.insertAdjacentHTML("beforeend", `<div id="lnt" style="position:absolute;left:8%;right:8%;bottom:70px;z-index:5;pointer-events:none;direction:rtl"></div>`); box = $("#lnt"); }
+    box.innerHTML = alerts.slice(0, 3).map(n => `<div style="background:#ffffffd9;color:#111;border-radius:18px;padding:8px 14px;margin-top:6px"><b>${esc(n.title)}</b><div>${esc(n.text)}</div></div>`).join("");
+  }, 2000);
   async function waPage(tab = "chats") {
     waPeer = "";
-    waU = (await api("wahome")).users; const m = await api("me"); me = { ...me, ...m };
+    waU = (await api("wahome")).users; const gs = await api("groups"); const m = await api("me"); me = { ...me, ...m };
     let body = "";
-    if (tab === "chats") body = `<p style="text-align:center;font-size:12px;color:#8696a0">🛡️ مراقب من الأمن السيبراني</p><button id="waadd" class="wab">➕ إضافة جهة اتصال</button><input id="waq" class="wai" placeholder="🔎 ابحث">` + (waU.map((u, i) => waRow(u, i, u.last || u.about || u.num, u.at ? `<small>${t12(new Date(u.at))}</small>` : "")).join("") || `<p class="wah">أضف رقم صاحبك عشان تسولف معه</p>`);
+    if (tab === "chats") body = `<p style="text-align:center;font-size:12px;color:#8696a0">🛡️ مراقب من الأمن السيبراني</p><button id="waadd" class="wab">➕ إضافة جهة اتصال</button>${gs.map(u => `<div class="war" data-gr="${esc(u)}">👥 <div><b>قطاع ${esc(u)}</b><p>قروب معتمد ✅</p></div></div>`).join("")}<input id="waq" class="wai" placeholder="🔎 ابحث">` + (waU.map((u, i) => waRow(u, i, u.last || u.about || u.num, u.at ? `<small>${t12(new Date(u.at))}</small>` : "")).join("") || `<p class="wah">أضف رقم صاحبك عشان تسولف معه</p>`);
     if (tab === "status") body = `<input id="wst" class="wai" maxlength="140" placeholder="وش في بالك؟"><button id="wsp" class="wab">نشر الحالة (٢٤ ساعة)</button>${me.waSt && Date.now() - me.waStAt < 864e5 ? `<div class="war">${waAv(me, true)}<div><b>حالتي</b><p>${esc(me.waSt)}</p></div></div>` : ""}<h4>آخر الحالات</h4>` + (waU.map((u, i) => u.st ? waRow(u, i, u.st, `<small>${t12(new Date(u.stAt))}</small>`, true) : "").join("") || `<p class="wah">ما فيه حالات</p>`);
     if (tab === "calls") body = waU.map((u, i) => waRow(u, i, u.num || "", `<button data-c="${i}">📞</button>`)).join("") || `<p class="wah">ما فيه أحد تتصل عليه</p>`;
     if (tab === "me") body = `<div class="wah"><i>${esc(me.name[0])}</i><h2>${esc(me.name)}</h2><p dir="ltr">${esc(me.num)}</p><input id="wab" class="wai" maxlength="80" placeholder="نبذة عنك" value="${esc(me.waAbout || "").replace(/"/g, "&quot;")}"><button id="wsv" class="wab">حفظ</button></div>`;
     open("واتساب", `<div class="wa"><div class="wahd"><h2>واتساب</h2></div><div class="wamain">${body}</div><div class="wanav">${[["chats", "💬", "المحادثات"], ["status", "⭕", "الحالات"], ["calls", "📞", "المكالمات"], ["me", "👤", "حسابي"]].map(t => `<button data-t="${t[0]}" class="${t[0] === tab ? "on" : ""}"><b>${t[1]}</b>${t[2]}</button>`).join("")}</div></div>`);
+    document.querySelectorAll("[data-gr]").forEach(e => e.onclick = () => gDraw(e.dataset.gr));
     if ($("#waadd")) $("#waadd").onclick = () => contactForm(waPage);
     document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => waPage(b.dataset.t));
     if (tab !== "calls") document.querySelectorAll("[data-w]").forEach(e => e.onclick = () => waChat(e.dataset.w));
@@ -1319,7 +1420,7 @@ function client() {
   }, 2500);
   const alerts = (() => { try { return JSON.parse(localStorage.getItem("p_alerts") || "[]").map(a => ({ ...a, at: new Date(a.at) })); } catch (e) { return []; } })(); const saveN = () => { try { localStorage.setItem("p_alerts", JSON.stringify(alerts)); } catch (e) {} }; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
-    if (e.t === "wa") { if (waPeer === e.from && $("#win").dataset.app === "واتساب") waDraw(); else notify("واتساب · " + e.name, e.text, waApp); return; }
+    if (e.t === "wa") { if (waPeer === e.from && $("#win").dataset.app === "واتساب") e.from.startsWith("g:") ? gDraw(e.from.slice(2)) : waDraw(); else notify("واتساب · " + e.name, e.text, waApp); return; }
     if (e.t === "call") return poll();
     if (e.t === "sync") return sync();
     if (e.t === "money") return notify("🏛️ بنك فلاش", e.text, bank);
@@ -1378,7 +1479,7 @@ function client() {
   }
   const G = {
     "متصفح فلاش": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM16 8l-2.500 5.500L8 16l2.500-5.500z", "بحث فلاش": "M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.500 15.500 21 21", "بريد فلاش": "M3 5h18v14H3zM3 6l9 7 9-7", "اختصارات فلاش": "M4 4h7v7H4zM13 13h7v7h-7zM16.500 4v7M13 7.500h7M4 14l7 6M11 14l-7 6", "مجلس فلاش": "M5 6c4-2 10-2 14 0l2 11-5 2-1.500-2.500h-3L9 19l-6-2zM9 11v1M15 11v1",
-    "العمليات": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8M12 12l6-6", "التعاميم": "M4 10v4l12 5V5zM4 10H3v4h1M18 9a4 4 0 0 1 0 6", "البلاغات": "M12 3 2 20h20zM12 10v4M12 17h.1", "فلاش": "M13 2 4 14h6l-1 8 9-12h-6z", "ستور فلاش": "M5 8h14l-1 13H6zM9 8a3 3 0 0 1 6 0", "واتساب": "M12 3a9 9 0 0 0-8 13l-1 5 5-1a9 9 0 1 0 4-17zM9 8c0 4 3 7 7 7", "الإعدادات": "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3",
+    "العمليات": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8M12 12l6-6", "التعاميم": "M4 10v4l12 5V5zM4 10H3v4h1M18 9a4 4 0 0 1 0 6", "البلاغات": "M12 3 2 20h20zM12 10v4M12 17h.1", "فلاش": "M13 2 4 14h6l-1 8 9-12h-6z", "ستور فلاش": "M5 8h14l-1 13H6zM9 8a3 3 0 0 1 6 0", "المحفظة": "M3 7h18v12H3zM3 7l13-3v3M16 13h2", "الكاميرا": "M3 8h4l2-3h6l2 3h4v11H3zM12 10a3 3 0 1 0 .1 0", "سجل المكالمات": "M12 4a8 8 0 1 0 .1 0M12 8v4l3 2", "واتساب": "M12 3a9 9 0 0 0-8 13l-1 5 5-1a9 9 0 1 0 4-17zM9 8c0 4 3 7 7 7", "الإعدادات": "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3",
     "الكاميرا": "M3 7h4l2-3h6l2 3h4v13H3zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z", "الصور": "M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4", "الجهات": "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-8 15-8 16 0",
     "سناب": "M6 20V10a6 6 0 0 1 12 0v10l-3-2-3 2-3-2z", "تيك توك": "M14 3v12a4 4 0 1 1-4-4M14 3c0 3 2 5 5 5", "إكس": "M4 4l16 16M20 4 4 20", "جاهز": "M6 19a3 3 0 1 0 0-.1M18 19a3 3 0 1 0 0-.1M6 19l4-9h5l3 9M14 5h3",
     "الدارك شات": "M3 12h18M5 12l2-7h10l2 7M7 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM17 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "حراج": "M3 3h8l10 10-8 8L3 11zM7 7h.1", "الثعبان": "M4 18h9a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h11", "الرسام": "M4 20c4 0 3-4 6-5l9-11 2 2-11 9c-1 3-2 5-6 5",
@@ -1756,7 +1857,7 @@ function client() {
     sel.after(box);
   };
   new MutationObserver(() => document.querySelectorAll("select:not([data-chip])").forEach(chipify)).observe(document.body, { childList: true, subtree: true });
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["واتساب", "", "#25d366", waApp], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["واتساب", "", "#25d366", waApp], ["المحفظة", "", "#111827", wallet], ["الكاميرا", "", "#4b5563", camera], ["سجل المكالمات", "", "#16a34a", callLog], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
   Object.assign(G, { "فلاش أركا": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
