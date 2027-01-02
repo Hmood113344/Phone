@@ -43,7 +43,8 @@ async function waitFlash(ms = 60000) {
 const SELF = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
 if (SELF) setInterval(() => fetch(SELF + "/ph-awake").catch(() => {}), 10 * 60 * 1000);
 const inner = t => t.split(FLASH_IN).join("").split(BANK_IN).join("");
-const HOME_BTN = '<script>if(/(^|; )back=1/.test(document.cookie)){var t=setInterval(function(){fetch("/ph-me").then(function(r){return r.json()}).then(function(j){if(j.in){clearInterval(t);location.replace("/go/phone")}}).catch(function(){})},2000)}</script><style>.mobile-menu{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important;overflow-y:auto!important}body{padding-bottom:calc(80px + env(safe-area-inset-bottom))!important}</style><a href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
+// داخل إطار الجوال: بدون زر «الجوال»، وتسجيل دخول ديسكورد يطلع خارج الإطار
+const HOME_BTN = '<script>if(window.top!==window){document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href^=\\"/auth/\\"]");if(a){a.target="_top";document.cookie="back=1; path=/"}},true);document.addEventListener("DOMContentLoaded",function(){var x=document.getElementById("ph-home");if(x)x.remove()})}</script><script>if(window.top===window&&/(^|; )back=1/.test(document.cookie)){var t=setInterval(function(){fetch("/ph-me").then(function(r){return r.json()}).then(function(j){if(j.in){clearInterval(t);location.replace("/go/phone")}}).catch(function(){})},2000)}</script><style>.mobile-menu{padding-bottom:calc(96px + env(safe-area-inset-bottom))!important;overflow-y:auto!important}body{padding-bottom:calc(80px + env(safe-area-inset-bottom))!important}</style><a id="ph-home" href="/go/phone" style="position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#111;color:#e8b84a;border:1px solid #e8b84a;border-radius:30px;padding:10px 16px;text-decoration:none;font-weight:700">📱 الجوال</a>';
 const app = express();
 // ===== حماية أساسية =====
 const hits = new Map(); setInterval(() => hits.clear(), 60000);
@@ -54,14 +55,14 @@ app.use((q, r, next) => {
   const ip = String(q.headers["x-forwarded-for"] || q.socket.remoteAddress).split(",").pop().trim(), n = (hits.get(ip) || 0) + 1;
   hits.set(ip, n); if (n > 600) return r.status(429).json({ error: "طلبات كثيرة، انتظر دقيقة" });
   next();
-}); const BANK_OPEN = `<!DOCTYPE html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#05080f;color:#e8b84a;font-family:system-ui;text-align:center;padding-top:40vh"><h2 id="m">🏛️ جاري فتح بنك فلاش...</h2><script>fetch("/api/bank/sso").then(function(r){return r.json().then(function(j){if(j.url)return location.replace(j.url);document.getElementById("m").innerHTML=(r.status===401?"سجّل دخولك في فلاش مرة وحدة":"تعذر فتح البنك")+'<br><br><a style="color:#fff" href="/go/flash">فتح فلاش</a><br><br><a style="color:#fff" href="/go/phone">الرجوع للجوال</a>'})}).catch(function(){document.getElementById("m").textContent="تعذر الاتصال، حدّث الصفحة"})</script>`;
+}); const BANK_OPEN = `<!DOCTYPE html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#05080f;color:#e8b84a;font-family:system-ui;text-align:center;padding-top:40vh"><h2 id="m">🏛️ جاري فتح بنك فلاش...</h2><script>fetch("/api/bank/sso").then(function(r){return r.json().then(function(j){if(j.url)return location.replace(j.url);document.getElementById("m").innerHTML=(r.status===401?"سجّل دخولك في فلاش مرة وحدة":"تعذر فتح البنك")+'<br><br><a style="color:#fff" href="#" onclick="location.reload();return false">إعادة المحاولة للجوال</a>'})}).catch(function(){document.getElementById("m").textContent="تعذر الاتصال، حدّث الصفحة"})</script>`;
 app.get("/ph-awake", (q, r) => r.send("ok"));
 app.use(async (req, res, next) => {
   if (req.url.split("?")[0] === "/go/bank") { res.setHeader("Set-Cookie", "fl=1; Path=/; SameSite=Lax"); return res.send(BANK_OPEN); }
   const u = req.url, go = /^\/go\/(flashlogin|flash|phone)(\/.*)?$/.exec(u.split("?")[0]);
   if (go) { res.setHeader("Set-Cookie", ["fl=" + (go[1] === "phone" ? 0 : 1) + "; Path=/; SameSite=Lax", "back=" + (go[1] === "flashlogin" ? 1 : 0) + "; Path=/; SameSite=Lax"]); return res.redirect("/" + String(go[2] || "").replace(/^[\/\\]+/, "")); }
   const toFlash = /^\/(auth|verify)\//.test(u) || /(^|;\s*)fl=1/.test(req.headers.cookie || "");
-  if (!toFlash || u.startsWith("/ph/")) return next();
+  if (!toFlash || req.headers["x-ph-app"] || /^\/(ph|song)\//.test(u)) return next();
   await waitFlash();
   const p = http.request({ host: "127.0.0.1", port: FLASH_PORT, path: u, method: req.method, headers: { ...req.headers, "accept-encoding": "identity" } }, r => {
     const h = { ...r.headers }; if (h.location) h.location = inner(h.location) || "/";
@@ -206,6 +207,56 @@ app.post("/api/sim", auth, wrap(async (q, r) => {
     const me = await col("users").findOne({ _id: q.me._id }), until = addMonths(Math.max(Date.now(), me.sim || 0), plan.m);
     await col("users").updateOne({ _id: q.me._id }, { $set: { sim: until } }); r.json({ until });
   } finally { buying.delete(q.me._id); }
+}));
+// ===== أبشر فلاش: جاهز لكن مقفل. للتفعيل غيّر ABSHER_ON إلى true =====
+const ABSHER_ON = false;
+const AB_FINES = { speed: ["تجاوز السرعة", 300], signal: ["قطع الإشارة", 500], parking: ["وقوف خاطئ", 150], belt: ["عدم ربط الحزام", 200], crash: ["صدم مركبة", 1000] };
+const AB_LIC = { drive: ["رخصة قيادة", 400], car: ["استمارة مركبة", 300], gun: ["رخصة سلاح", 1000] };
+const abOfficer = async q => { const f = await flashMe(q) || {}; return !!(f.boss || (f.unit && f.unit !== "الأمن السيبراني")); };
+const abBusy = new Set();
+const abCharge = async (me, amount, note) => {
+  const res = await fetch(BANK_IN + "/api/internal/sim-charge", { method: "POST", headers: { "Content-Type": "application/json", "x-internal-key": String(process.env.INTERNAL_API_KEY || "").trim() }, body: JSON.stringify({ discord: me.fuid, amount, note }), signal: AbortSignal.timeout(15000) }).catch(() => null);
+  const j = res && await res.json().catch(() => null);
+  return j && j.success ? "" : (j && j.msg) || "بنك فلاش ما رد، تأكد من رصيدك قبل تعيد المحاولة";
+};
+const abRoute = fn => [(q, r, n) => ABSHER_ON ? n() : r.status(404).json({ error: "غير متاح" }), auth, wrap(fn)];
+const abOnce = fn => async (q, r) => {
+  if (abBusy.has(q.me._id)) return r.status(429).json({ error: "فيه عملية شغالة" });
+  abBusy.add(q.me._id);
+  try { await fn(q, r); } finally { abBusy.delete(q.me._id); }
+};
+app.get("/api/absher", ...abRoute(async (q, r) => {
+  const mine = (n) => col(n).find({ uid: q.me._id }).sort({ at: -1 }).limit(100).toArray();
+  r.json({ fines: await mine("absher_fines"), lic: await mine("absher_lic"), log: await mine("absher_log"), officer: await abOfficer(q), types: { fines: AB_FINES, lic: AB_LIC } });
+}));
+app.post("/api/absher/pay", ...abRoute(abOnce(async (q, r) => {
+  const x = await col("absher_fines").findOne({ _id: String(q.body.id), uid: q.me._id, paid: null });
+  if (!x) return r.status(404).json({ error: "المخالفة مسددة أو غير موجودة" });
+  const err = await abCharge(q.me, x.amount, "مخالفة: " + x.title); if (err) return r.status(400).json({ error: err });
+  await col("absher_fines").updateOne({ _id: x._id }, { $set: { paid: Date.now() } });
+  await col("absher_log").insertOne({ uid: q.me._id, text: "سددت مخالفة " + x.title + " (" + x.amount + "$)", at: Date.now() });
+  r.json({ ok: 1 });
+})));
+app.post("/api/absher/lic", ...abRoute(abOnce(async (q, r) => {
+  const type = String(q.body.type), t = Object.hasOwn(AB_LIC, type) && AB_LIC[type];
+  if (!t) return r.status(400).json({ error: "خدمة غير معروفة" });
+  if (await col("absher_fines").findOne({ uid: q.me._id, paid: null })) return r.status(400).json({ error: "سدد مخالفاتك أول" });
+  const err = await abCharge(q.me, t[1], t[0]); if (err) return r.status(400).json({ error: err });
+  const old = await col("absher_lic").findOne({ _id: q.me._id + "_" + type }), until = addMonths(Math.max(Date.now(), (old && old.until) || 0), 6);
+  await col("absher_lic").replaceOne({ _id: q.me._id + "_" + type }, { _id: q.me._id + "_" + type, uid: q.me._id, type, until, at: Date.now() }, { upsert: true });
+  await col("absher_log").insertOne({ uid: q.me._id, text: (old ? "جددت " : "أصدرت ") + t[0], at: Date.now() });
+  r.json({ ok: 1 });
+})));
+app.post("/api/absher/fine", ...abRoute(async (q, r) => {
+  if (!await abOfficer(q)) return r.status(403).json({ error: "للعسكريين فقط" });
+  const type = String(q.body.type), t = Object.hasOwn(AB_FINES, type) && AB_FINES[type];
+  const u = await col("users").findOne({ civil: String(q.body.civil || "") });
+  if (!t || !u) return r.status(400).json({ error: "تأكد من رقم السجل المدني ونوع المخالفة" });
+  if (u._id === q.me._id) return r.status(400).json({ error: "ما تقدر تخالف نفسك" });
+  await col("absher_fines").insertOne({ _id: crypto.randomUUID(), uid: u._id, title: t[0], amount: t[1], by: q.me.name, at: Date.now(), paid: null });
+  realPush(u._id, "أبشر فلاش", "انسجلت عليك مخالفة: " + t[0]).catch(() => {});
+  push(u._id, { t: "money", text: "انسجلت عليك مخالفة: " + t[0] });
+  r.json({ ok: 1, name: u.name });
 }));
 app.get("/ph/ivr.mp3", (q, r) => {
   const own = path.join(__dirname, "ivr.mp3"), IVR_DATA = fs.existsSync(own) && fs.statSync(own).size > 1000 ? fs.readFileSync(own) : IVR;
@@ -382,11 +433,6 @@ app.post("/api/otp/check", express.json(), auth, safe(async q => {
   if (!o || Date.now() - o.at > 300000 || o.tries >= 5) throw new Error("الرمز انتهى، اطلب رمز جديد");
   if (String(q.body.code) !== o.code) { await col("users").updateOne({ _id: q.me._id }, { $inc: { "otp.tries": 1 } }); throw new Error("الرمز غلط"); }
   await col("users").updateOne({ _id: q.me._id }, { $addToSet: { verified: o.app }, $unset: { otp: 1 } }); return { ok: 1 };
-}));
-app.get("/api/gamepin", auth, safe(async q => {
-  if (q.me.pinCmd && q.me.pinCmd.v) return q.me.pinCmd;
-  const pinCmd = { v: String(crypto.randomInt(1000, 10000)), at: Date.now() };
-  await col("users").updateOne({ _id: q.me._id }, { $set: { pinCmd } }); return pinCmd;
 }));
 app.post("/api/gamepin", express.json(), auth, safe(async q => {
   const v = String(q.body.v || "");
@@ -952,6 +998,10 @@ app.get("/ph/version", (q, r) => r.set("Cache-Control", "no-store").json({ v: VE
 // ===================== الواجهة =====================
 function client() {
   const $ = s => document.querySelector(s);
+  // نعلّم طلبات الجوال عشان ما تختلط بطلبات فلاش المفتوح داخله
+  const rawFetch = window.fetch.bind(window);
+  window.fetch = (u, o = {}) => typeof u === "string" && u[0] === "/" && u[1] !== "/" ? rawFetch(u, { ...o, headers: { ...o.headers, "x-ph-app": "1" } }) : rawFetch(u, o);
+  history.replaceState(null, "", "/go/phone");
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
   let cur = null, listening = false, polling = false, ct = null, me = null, key = localStorage.getItem("k") || "", timer = null, stream = null, facing = "environment", seen = "", ac = null;
   const api = async (u, body) => {
@@ -974,8 +1024,10 @@ function client() {
   };
   loadWeather(); setInterval(loadWeather, 900000);
   const stop = () => { cur = null; clearInterval(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
+  const dropSite = () => { if ($("#body iframe")) $("#body").innerHTML = ""; };
+  const openSite = (title, url, name) => { open(title, `<iframe name="${name}" src="${url}" title="${title}" allow="microphone; camera; autoplay; clipboard-write; fullscreen; geolocation"></iframe>`); $("#win").className = "on site"; };
   const open = (title, html) => { stop(); $("#win").className = "on"; $("#title").textContent = title; $("#win").dataset.app = title; $("#body").innerHTML = html; };
-  const close = () => { stop(); if ($("#yp")) $("#yp").innerHTML = ""; $("#win").className = ""; };
+  const close = () => { stop(); dropSite(); if ($("#yp")) $("#yp").innerHTML = ""; $("#win").className = ""; };
   const form = (title, fields, okText) => new Promise(done => {
     const m = $("#modal");
     m.innerHTML = `<form><h3>${esc(title)}</h3>${(fields || []).map((f, i) => `<input name="f${i}" type="${f[1] || "text"}" placeholder="${esc(f[0])}" maxlength="120" required ${f[1] === "password" ? 'inputmode="numeric"' : ""}>`).join("")}<button class="wide">${okText || "تم"}</button><button type="button" class="wide" id="no">إلغاء</button></form>`;
@@ -1006,11 +1058,11 @@ function client() {
     if (withImg) $("#f").onchange = async e => send(await small(e.target.files[0]));
     cur = { ch, load }; await load(); clearInterval(timer); timer = setInterval(load, 8000);
   }
-  function mirrorFree(v, c, cam) {
+  function mirrorFree(v, c, cam, flip) {
     const x = c.getContext("2d");
     const draw = () => {
       if (!c.isConnected || v.srcObject !== cam || !cam.active) return;
-      if (v.videoWidth) { if (c.width !== v.videoWidth) { c.width = v.videoWidth; c.height = v.videoHeight; } x.drawImage(v, 0, 0); }
+      if (v.videoWidth) { if (c.width !== v.videoWidth) { c.width = v.videoWidth; c.height = v.videoHeight; } if (flip) x.setTransform(-1, 0, 0, 1, c.width, 0); x.drawImage(v, 0, 0); }
       requestAnimationFrame(draw);
     };
     v.play().catch(() => {}); draw();
@@ -1022,12 +1074,12 @@ function client() {
       try {
         const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
         if (!$("#v")) return s.getTracks().forEach(t => t.stop());
-        stream = s; $("#v").srcObject = s; mirrorFree($("#v"), $("#vc"), s);
+        stream = s; $("#v").srcObject = s; mirrorFree($("#v"), $("#vc"), s, facing === "user");
       } catch (e) { toast("اسمح للكاميرا وافتح الموقع برابط https"); }
     };
     $("#flip").onclick = () => { facing = facing === "user" ? "environment" : "user"; start(); };
     $("#g").onclick = photos;
-    $("#shot").onclick = async () => { const v = $("#v"), c = document.createElement("canvas"); if (!v.videoWidth) return; c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0); if (onShot) { const k = Math.min(1, 720 / Math.max(c.width, c.height)), t = document.createElement("canvas"); t.width = c.width * k; t.height = c.height * k; t.getContext("2d").drawImage(c, 0, 0, t.width, t.height); return onShot(t.toDataURL("image/jpeg", .7)); } await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت بالاستديو ✅"); };
+    $("#shot").onclick = async () => { const v = $("#v"), c = document.createElement("canvas"); if (!v.videoWidth) return; c.width = v.videoWidth; c.height = v.videoHeight; const g = c.getContext("2d"); if (facing === "user") g.setTransform(-1, 0, 0, 1, c.width, 0); g.drawImage(v, 0, 0); if (onShot) { const k = Math.min(1, 720 / Math.max(c.width, c.height)), t = document.createElement("canvas"); t.width = c.width * k; t.height = c.height * k; t.getContext("2d").drawImage(c, 0, 0, t.width, t.height); return onShot(t.toDataURL("image/jpeg", .7)); } await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت بالاستديو ✅"); };
     start();
   }
   async function photos() {
@@ -1094,7 +1146,7 @@ function client() {
         <div style="height:34px;margin-top:14px;border-radius:6px;background:repeating-linear-gradient(90deg,#fff 0 2px,transparent 2px 5px,#fff 5px 9px,transparent 9px 11px)"></div></div>
         <button id="sv" class="wide">حفظ البطاقة بالاستديو</button><button id="out" class="wide">فتح فلاش</button>`);
       $("#sv").onclick = async () => { const c = document.createElement("canvas"); c.width = 860; c.height = 540; const x = c.getContext("2d"); x.fillStyle = "#0a1628"; x.fillRect(0, 0, 860, 540); x.strokeStyle = "#e8b84a"; x.lineWidth = 8; x.strokeRect(20, 20, 820, 500); x.fillStyle = "#e8b84a"; x.direction = "rtl"; x.textAlign = "right"; x.font = "bold 44px sans-serif"; x.fillText("⚡ فلاش — الهوية الرقمية", 800, 110); x.fillStyle = "#fff"; x.font = "bold 70px sans-serif"; x.fillText(me.name, 800, 280); x.font = "40px sans-serif"; x.fillText("الرقم العسكري: " + (me.mil || "-"), 800, 390); await savePhoto(c.toDataURL("image/jpeg", .9)); toast("انحفظت ✅"); };
-    $("#out").onclick = () => location.href = "/go/flash";
+    $("#out").onclick = () => openSite("فلاش", "/go/flash", "flash");
     }).catch(() => {});
   }
   const popup = (html, cls) => {
@@ -1698,7 +1750,7 @@ function client() {
     listening = false; setTimeout(listen, 2000);
   }
   const G = {
-    "متصفح فلاش": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM16 8l-2.500 5.500L8 16l2.500-5.500z", "بحث فلاش": "M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.500 15.500 21 21", "بريد فلاش": "M3 5h18v14H3zM3 6l9 7 9-7", "اختصارات فلاش": "M4 4h7v7H4zM13 13h7v7h-7zM16.500 4v7M13 7.500h7M4 14l7 6M11 14l-7 6", "مجلس فلاش": "M5 6c4-2 10-2 14 0l2 11-5 2-1.500-2.500h-3L9 19l-6-2zM9 11v1M15 11v1",
+    "المتجر": "M4 9l2-5h12l2 5v2a3 3 0 0 1-5 1 3 3 0 0 1-6 0 3 3 0 0 1-5-1zM6 13v7h12v-7M10 20v-4h4v4", "تمارا": "M3 6h18v12H3zM3 10h18M7 15h4", "شريحة MOI": "M6 3h9l4 4v14H6zM9 11h7v6H9z", "أبشر": "M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM12 8v8M8 12h8", "متصفح فلاش": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM16 8l-2.500 5.500L8 16l2.500-5.500z", "بحث فلاش": "M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.500 15.500 21 21", "بريد فلاش": "M3 5h18v14H3zM3 6l9 7 9-7", "اختصارات فلاش": "M4 4h7v7H4zM13 13h7v7h-7zM16.500 4v7M13 7.500h7M4 14l7 6M11 14l-7 6", "مجلس فلاش": "M5 6c4-2 10-2 14 0l2 11-5 2-1.500-2.500h-3L9 19l-6-2zM9 11v1M15 11v1",
     "العمليات": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8M12 12l6-6", "التعاميم": "M4 10v4l12 5V5zM4 10H3v4h1M18 9a4 4 0 0 1 0 6", "البلاغات": "M12 3 2 20h20zM12 10v4M12 17h.1", "فلاش": "M13 2 4 14h6l-1 8 9-12h-6z", "ستور فلاش": "M5 8h14l-1 13H6zM9 8a3 3 0 0 1 6 0", "المحفظة": "M3 7h18v12H3zM3 7l13-3v3M16 13h2", "الكاميرا": "M3 8h4l2-3h6l2 3h4v11H3zM12 10a3 3 0 1 0 .1 0", "سجل المكالمات": "M12 4a8 8 0 1 0 .1 0M12 8v4l3 2", "واتساب": "M12 3a9 9 0 0 0-8 13l-1 5 5-1a9 9 0 1 0 4-17zM9 8c0 4 3 7 7 7", "الإعدادات": "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3",
     "الكاميرا": "M3 7h4l2-3h6l2 3h4v13H3zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z", "الصور": "M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4", "الجهات": "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c1-8 15-8 16 0",
     "سناب": "M6 20V10a6 6 0 0 1 12 0v10l-3-2-3 2-3-2z", "تيك توك": "M14 3v12a4 4 0 1 1-4-4M14 3c0 3 2 5 5 5", "إكس": "M4 4l16 16M20 4 4 20", "جاهز": "M6 19a3 3 0 1 0 0-.1M18 19a3 3 0 1 0 0-.1M6 19l4-9h5l3 9M14 5h3",
@@ -2094,8 +2146,9 @@ function client() {
     sel.after(box);
   };
   new MutationObserver(() => document.querySelectorAll("select:not([data-chip])").forEach(chipify)).observe(document.body, { childList: true, subtree: true });
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["واتساب", "", "#25d366", waApp], ["المحفظة", "", "#111827", wallet], ["الكاميرا", "", "#4b5563", camera], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
-  const EXTRA = [["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
+  const BASE = [["فلاش", "", "#e8a820", () => openSite("فلاش", window.FLASH_URL, "flash")], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["المحفظة", "", "#111827", wallet], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["المتجر", "", "#7c3aed", () => openSite("المتجر", "/go/bank", "bk-shop")]];
+  if (window.ABSHER) BASE.push(["أبشر", "", "#0b7a43", () => absher()]);
+  const EXTRA = [["واتساب", "", "#25d366", waApp], ["شريحة MOI", "", "#0f7a4a", simApp], ["تمارا", "", "#c084fc", () => openSite("تمارا", "/go/bank", "bk-tamara")], ["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
   Object.assign(G, { "فلاش أركا": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
   const best = (k, v) => { const b = Math.max(+pref("hs_" + k, 0), v || 0); localStorage.setItem("p_hs_" + k, b); return b; };
@@ -2268,12 +2321,35 @@ function client() {
     add(); add(); draw();
   }
   EXTRA.push(["فلاش أركا", "", "#6d28d9", arka], ["حرب الفضاء", "", "#4c1d95", () => arcade("space")], ["مطاردة الرياض", "", "#be123c", () => arcade("road")], ["كاسر الطوب", "", "#0369a1", () => arcade("brick")], ["2048", "", "#92400e", merge]);
-  const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => location.href = "/go/bank"]];
+  const DOCK = [["الهاتف", "", "#22c55e", phoneApp], ["الرسائل", "", "#16a34a", contacts], ["الهوية", "", "#1d4ed8", idCard], ["البنك", "", "#a16207", () => openSite("البنك", "/go/bank", "bk-bank")]];
+  // ===== أبشر فلاش (مخفي لين تتفعل window.ABSHER من السيرفر) =====
+  async function absher(tab = "home") {
+    const d = await api("absher"), due = d.fines.filter(x => !x.paid), day = at => new Date(at).toLocaleDateString("ar-SA-u-ca-gregory");
+    const card = h => `<div style="background:#fff;color:#0f2b1d;border-radius:20px;padding:16px;margin-bottom:10px;box-shadow:0 6px 18px #0002">${h}</div>`;
+    const btn = (attr, t) => `<button ${attr} style="width:100%;margin-top:10px;background:#0b7a43;color:#fff;border-radius:14px">${t}</button>`;
+    const fine = x => card(`<div class="row"><b>${esc(x.title)}</b><b>${x.amount}$</b></div><small>${day(x.at)} · ${x.paid ? "✅ مسددة" : "⏳ غير مسددة"}</small>${x.paid ? "" : btn(`data-pay="${esc(x._id)}"`, "سدد من البنك")}`);
+    const lic = () => Object.entries(d.types.lic).map(([k, t]) => { const h = d.lic.find(x => x.type === k), on = h && h.until > Date.now(); return card(`<div class="row"><b>${t[0]}</b><small>${on ? "✅ سارية" : h ? "❌ منتهية" : "ما عندك"}</small></div><small>${h ? "تنتهي " + day(h.until) : "مدتها 6 شهور"}</small>${btn(`data-lic="${k}"`, (h ? "تجديد" : "إصدار") + " — " + t[1] + "$")}`); }).join("");
+    const P = {
+      home: () => card(`<small>الهوية الرقمية</small><h2>${esc(me.name)}</h2><div class="row"><span>السجل المدني</span><b dir="ltr">${esc(me.civil)}</b></div><div class="row"><span>مخالفات غير مسددة</span><b>${due.length}</b></div><div class="row"><span>المبلغ</span><b>${due.reduce((a, x) => a + x.amount, 0)}$</b></div>`) + card(`<b>📥 البلاغات</b>${btn('id="abrep"', "رفع بلاغ أو متابعته")}`),
+      fines: () => d.fines.map(fine).join("") || card("ما عليك مخالفات ✅"),
+      lic,
+      log: () => d.log.map(x => card(`<b>${esc(x.text)}</b><br><small>${day(x.at)}</small>`)).join("") || card("ما فيه عمليات"),
+      officer: () => card(`<b>تسجيل مخالفة</b><input id="abc" inputmode="numeric" placeholder="السجل المدني" style="background:#eef5f0;color:#000;margin-top:10px"><select id="abt" style="width:100%;padding:12px;border-radius:14px">${Object.entries(d.types.fines).map(([k, t]) => `<option value="${k}">${t[0]} — ${t[1]}$</option>`).join("")}</select>${btn('id="abf"', "تسجيل المخالفة")}`)
+    };
+    const tabs = [["home", "🏠", "الرئيسية"], ["fines", "🚦", "المخالفات"], ["lic", "🪪", "رخصي"], ["log", "🧾", "عملياتي"]];
+    if (d.officer) tabs.push(["officer", "👮", "العسكري"]);
+    open("أبشر", `<div style="min-height:100%;display:flex;flex-direction:column;direction:rtl"><div style="background:linear-gradient(135deg,#0b7a43,#064e2b);border-radius:22px;padding:18px;margin-bottom:12px"><h2>أبشر فلاش</h2><small>وزارة الداخلية</small></div><div style="flex:1">${P[tab]()}</div><div style="position:sticky;bottom:-12px;display:flex;background:#07110b;border-radius:24px;padding:6px">${tabs.map(t => `<button data-ab="${t[0]}" style="flex:1;font-size:12px;padding:8px 0;background:${t[0] === tab ? "#0b7a43" : "none"}">${t[1]}<br>${t[2]}</button>`).join("")}</div></div>`);
+    document.querySelectorAll("[data-ab]").forEach(b => b.onclick = () => absher(b.dataset.ab));
+    document.querySelectorAll("[data-pay]").forEach(b => b.onclick = async () => { if (!await ask("تسدد المخالفة من البنك؟")) return; await api("absher/pay", { id: b.dataset.pay }); toast("تم السداد ✅"); absher("fines"); });
+    document.querySelectorAll("[data-lic]").forEach(b => b.onclick = async () => { if (!await ask("تأكيد العملية والخصم من البنك؟")) return; await api("absher/lic", { type: b.dataset.lic }); toast("تمت ✅"); absher("lic"); });
+    if ($("#abrep")) $("#abrep").onclick = () => reportHub();
+    if ($("#abf")) $("#abf").onclick = async () => { const r = await api("absher/fine", { civil: $("#abc").value.trim(), type: $("#abt").value }); toast("انسجلت على " + r.name); $("#abc").value = ""; };
+  }
   const got = () => JSON.parse(pref("apps", "[]"));
   async function store(tab) {
     cfg = await api("cfg");
     const isGame = a => ["فلاش أركا", "الثعبان", "حرب الفضاء", "مطاردة الرياض", "كاسر الطوب", "2048"].includes(a[0]), find = n => EXTRA.find(a => a[0] === n);
-    const DESC = { "فلاش أركا": "قدرات ومراحل وليزر", "الثعبان": "نيون ومستويات ونجمة ذهبية", "سناب": "صوّر وشارك لحظتك", "تيك توك": "مقاطع ما تخلص", "الملاحظات": "اكتب وانحفظ" };
+    const DESC = { "واتساب": "راسل ربعك وسو قروبات", "شريحة MOI": "اشترك بالاتصال وشوف رصيدك", "تمارا": "أقساطك والشراء بالتقسيط", "فلاش أركا": "قدرات ومراحل وليزر", "الثعبان": "نيون ومستويات ونجمة ذهبية", "سناب": "صوّر وشارك لحظتك", "تيك توك": "مقاطع ما تخلص", "الملاحظات": "اكتب وانحفظ" };
     const state = a => { const have = got().includes(a[0]); return { have, sold: !have && cfg.sold.includes(a[0]) }; };
     const get = a => { const t = state(a); return `<button class="get ${t.sold ? "red" : ""}" data-g="${esc(a[0])}">${a[0] in loading ? "..." : t.have ? "فتح" : t.sold ? "SOLD OUT" : "تحميل"}</button>`; };
     const line = (a, i) => `<div class="row item">${i ? `<b class="num">${i}</b>` : ""}<span class="app">${icon(a)}</span><div class="grow"><b>${a[0]}</b><small>${DESC[a[0]] || (isGame(a) ? "لعبة" : "تطبيق")}</small></div>${get(a)}</div>`;
@@ -2445,17 +2521,38 @@ function client() {
     });
   };
   function home() {
-    const d = new Date(), ord = jp("ord", "[]"), rank = a => ord.includes(a[0]) ? ord.indexOf(a[0]) : 999, all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]) || a[0] in loading)].sort((a, b) => rank(a) - rank(b)), extra = all.filter(a => EXTRA.includes(a)), main = [...all.filter(a => !EXTRA.includes(a)), ...extra.slice(0, 2)], more = extra.slice(2), chunk = l => Array.from({ length: Math.ceil(l.length / 16) }, (_, i) => l.slice(i * 16, i * 16 + 16)), sheets = [...chunk(main), ...chunk(more)], pages = sheets.length;
+    const d = new Date(), ord = jp("ord", "[]"), rank = a => ord.includes(a[0]) ? ord.indexOf(a[0]) : 999, all = [...BASE, ...EXTRA.filter(a => got().includes(a[0]) || a[0] in loading)].sort((a, b) => rank(a) - rank(b));
     $("#widgets").innerHTML = `<div class="wg" id="wt">${wxRows()}</div><div class="wg cal"><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { weekday: "long" })}</small><h1>${d.getDate()}</h1><small>${d.toLocaleDateString("ar-SA-u-ca-gregory", { month: "long" })}</small></div>`;
+    // كل صفحة تاخذ اللي يكفي الشاشة، والزايد ينزل بصفحة ثانية
+    const cols = document.body.classList.contains("pad") ? 6 : 4, fit = Math.max(1, Math.floor(($("#apps").clientHeight - 14) / 96)) * cols;
+    const sheets = Array.from({ length: Math.ceil(all.length / fit) }, (_, i) => all.slice(i * fit, i * fit + fit)), pages = sheets.length;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
     [...$("#apps").children].forEach((el, i) => icons(el, sheets[i]));
-    $("#dots").textContent = pages > 1 ? "• ".repeat(pages) : "";
     icons($("#dock"), DOCK);
+    const dots = () => { const i = Math.round(Math.abs($("#apps").scrollLeft) / ($("#apps").clientWidth || 1)); $("#dots").textContent = pages > 1 ? Array.from({ length: pages }, (_, n) => n === i ? "●" : "○").join(" ") : ""; };
+    $("#apps").onscroll = dots; dots();
     const wg = $("#widgets").children; wg[0].onclick = e => { const r = e.target.closest("[data-wg]"); wxApp(r ? r.dataset.wg : undefined); }; wg[1].onclick = () => calApp();
     $("#boss").style.display = me.hidePanel ? "none" : "block";
   }
+  addEventListener("resize", () => { if (me && !$("#win").className && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.nodeName)) home(); });
   const applyPin = m => { const c = m.pinCmd; if (!c || pref("pinAt", "") === String(c.at)) return false; localStorage.setItem("p_pinAt", c.at); if (c.v) localStorage.setItem("p_pin", c.v); else { localStorage.removeItem("p_pin"); localStorage.removeItem("p_facev"); } return true; };
-  setTimeout(async () => { try { const c = await api("gamepin"); if (applyPin({ pinCmd: c })) await ask("رمز جوالك الجديد: " + c.v + " احفظه. كبار الإدارة يقدرون يشوفونه"); } catch (e) {} }, 4000);
+  // اللاعب يحط رمز جواله بنفسه (ما نولّد له رمز)
+  let pinAsking = false;
+  async function setupPin() {
+    if (pinAsking || pref("pin", "") || pref("pinSkip", "") || (me.pinCmd && me.pinCmd.v)) return;
+    pinAsking = true;
+    try {
+      for (;;) {
+        const n = await pinPad("حط رمز لجوالك (مو رمزك الحقيقي)");
+        if (!n) { localStorage.setItem("p_pinSkip", "1"); break; }
+        const again = await pinPad("أعد كتابة الرمز");
+        if (again === null) continue;
+        if (again !== n) { toast("الرمزين مو متطابقين"); continue; }
+        applyPin({ pinCmd: await api("gamepin", { v: n }) }); toast("انحفظ رمزك ✅"); break;
+      }
+    } catch (e) {}
+    pinAsking = false;
+  }
   const sync = async () => { if (!me) return; try { const m = await api("me"); applyPin(m); me = { ...me, ...m }; if (me.locked && $("#lock").className === "off") return investLock(); $("#boss").style.display = me.hidePanel ? "none" : "block"; const n = await api("cfg");
     const mt = $("#maint"); mt.className = n.maint && !me.admin ? "on" : ""; mt.innerHTML = `<h1>🛠️</h1><p>${esc(n.maint || "")}</p>`;
     if (n.maint && !me.admin && $("#win").dataset.app !== "لوحة المسؤولين") close();
@@ -2491,7 +2588,7 @@ function client() {
     l.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:18px;padding:0 24px;text-align:center"><div style="font-size:60px">🔒</div><h1 style="font-size:22px">حسابك تحت التحقيق السيبراني</h1><p class="dim">ما تقدر تستخدم الجوال حالياً لين ما ينتهي التحقيق</p><button id="togo" style="background:#b45309;color:#fff;border:none;border-radius:14px;padding:14px 28px;font-weight:700;font-size:15px">🔗 الدخول لروم التحقيق</button></div>`;
     $("#togo").onclick = () => location.href = "/go/flash";
   }
-  function enter() { lockNotes.length = 0; sessionStorage.setItem("open", "1"); if (me && me.locked) return investLock(); $("#lock").className = "off"; home(); apply(); listen(); needPush(); }
+  function enter() { lockNotes.length = 0; sessionStorage.setItem("open", "1"); if (me && me.locked) return investLock(); $("#lock").className = "off"; home(); apply(); listen(); needPush(); setupPin(); }
   const pinPad = title => new Promise(done => {
     const m = $("#modal"); let t = "";
     m.innerHTML = `<div class="pin"><h3>${esc(title)}</h3><p id="pd" dir="ltr">○ ○ ○ ○</p><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","✕","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>`; m.className = "on";
@@ -2507,7 +2604,7 @@ function client() {
     m.innerHTML = `<div class="scan"><h3>ضع وجهك داخل الدائرة</h3><video class="raw" autoplay playsinline muted></video><canvas class="fv"></canvas><small id="fs">جاري التجهيز...</small></div>`; m.className = "on flash";
     const got = [];
     try {
-      cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); const v = m.querySelector("video"); v.srcObject = cam; mirrorFree(v, m.querySelector(".fv"), cam); $("#fs").textContent = "جاري تحميل البصمة (أول مرة تاخذ شوي)..."; await loadFace();
+      cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); const v = m.querySelector("video"); v.srcObject = cam; mirrorFree(v, m.querySelector(".fv"), cam, true); $("#fs").textContent = "جاري تحميل البصمة (أول مرة تاخذ شوي)..."; await loadFace();
       const c = m.querySelector(".fv"), opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 });
       const grab = () => c;
       await faceapi.detectSingleFace(grab(), opts);
@@ -2974,7 +3071,9 @@ body.pad .side{right:auto;left:calc(50% - min(50% - 20px,410px) - 8px);width:8px
 video.raw{position:absolute!important;width:2px!important;height:2px!important;opacity:0;pointer-events:none;border:0!important}
 #vc{width:100%;max-width:none;height:calc(100% - 90px);object-fit:cover;border-radius:18px}#win[data-app="الكاميرا"] #vc,#win[data-app="سناب cam"] #vc{flex:1;min-height:0;margin:0;border-radius:0}#win[data-app="سناب cam"] #vc{border-radius:24px}.scan canvas.fv{width:220px;height:220px;object-fit:cover;border-radius:50%;border:4px solid #22c55e;box-shadow:0 0 40px #22c55e}#lock .pin{margin:0}
 #upd{display:none;position:fixed;inset:0;z-index:90;background:linear-gradient(160deg,#0a1628,#05080f);flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}#upd.on{display:flex}.spin{width:70px;height:70px;border-radius:50%;border:5px solid #1d4ed833;border-top-color:#60a5fa;animation:spin 1s linear infinite}@keyframes spin{to{rotate:360deg}}.pbar{width:220px;height:6px;background:#ffffff1f;border-radius:9px;overflow:hidden}.pbar i{display:block;width:40%;height:100%;background:#3b82f6;animation:slide 1.2s ease-in-out infinite alternate}@keyframes slide{to{translate:150% 0}}
-#toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}`;
+#toast{position:absolute;top:60px;left:20px;right:20px;z-index:30;background:var(--a,#e8b84a);color:#000;padding:10px;border-radius:12px;text-align:center;display:none}#toast.on{display:block}
+#win.site{inset:40px 0 22px}#win.site #nav{display:none}#win.site #body{padding:0!important;overflow:hidden;zoom:1!important}#win.site iframe{display:block;width:100%;height:100%;border:0;background:#0a1628}
+#apps{min-height:0;overflow-y:hidden!important}.app span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.page{min-width:0}`;
 
 app.get("/", (q, r) => r.set("Cache-Control", "no-store").send(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>جوال فلاش</title><link rel="manifest" href="/ph/app.json"><link rel="apple-touch-icon" href="/ph/icon.png"><meta name="apple-mobile-web-app-title" content="جوال فلاش"><meta name="apple-mobile-web-app-capable" content="yes"><style>${CSS}
 .lg{background:linear-gradient(145deg,#13233f,#0c172b);border:1px solid #e8b84a33;border-radius:18px;padding:12px;margin-bottom:10px;box-shadow:0 8px 20px #0006}.cr,.lg summary{display:flex;align-items:center;gap:10px;list-style:none}.lg summary::-webkit-details-marker{display:none}.lg .grow{flex:1;min-width:0}.lg small{display:block;color:#94a3b8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.lg .av{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#f5d37a,#a9781c);color:#111;font-style:normal;font-weight:800}.lg em{font-style:normal;border-radius:20px;padding:3px 10px;background:#1d4ed8;font-size:12px}.lg em.ok{background:#15803d;color:#fff}.lg em.no{background:#b91c1c;color:#fff}.lg.live{border-color:#22c55e;box-shadow:0 0 18px #22c55e66}.lg audio{width:100%;margin-top:8px}.chat{margin-top:10px;max-height:320px;overflow-y:auto}.bub{background:#1e3358;border-radius:16px;padding:8px 12px;margin-bottom:8px}.bub b{color:#e8b84a}
@@ -3005,7 +3104,7 @@ html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callou
 <header><span id="clock"></span><span id="carrier">لا توجد شريحة</span></header><div id="sim">⚠️ للمحاكاة واللعب فقط. المكالمات تتسجل والرسائل تشوفها الإدارة.</div><div id="alarm"></div><div id="widgets"></div><div id="apps"></div><div id="dots"></div><div id="dock"></div><footer>⚡ جميع الحقوق محفوظة لفلاش</footer><div id="homebar"></div>
 <div id="win"><div id="nav"><b id="title"></b><span id="close">إغلاق</span></div><div id="body"></div></div>
 <div id="lock"></div><div id="story"></div><div id="call"></div><div id="hud"></div><div id="off"></div><div id="maint"></div><div id="notif"></div></div><button id="boss">🛡️</button><div id="gate"></div><div id="upd"><div class="spin"></div><h2>تحديث جاري للجوال</h2><p>ثواني ويرجع لك كل شي</p><div class="pbar"><i></i></div></div><div id="adm"></div><div id="modal"></div><div id="toast"></div><button class="side" id="power" aria-label="قفل"></button><button class="side" id="mute" aria-label="صامت"></button><button class="side" id="vu" aria-label="رفع الصوت"></button><button class="side" id="vd" aria-label="خفض الصوت"></button>
-<script>window.ICE=${JSON.stringify([{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun2.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL.split(",").map(x => x.trim()).filter(Boolean), username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.QURAN=${JSON.stringify(process.env.QURAN_URL || "https://server11.mp3quran.net/yasser/002.mp3")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
+<script>window.ABSHER=${ABSHER_ON};window.ICE=${JSON.stringify([{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun2.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }, ...(CONFIG.TURN_URL ? [{ urls: CONFIG.TURN_URL.split(",").map(x => x.trim()).filter(Boolean), username: CONFIG.TURN_USER, credential: CONFIG.TURN_PASS }] : [])]).replace(/</g, "\\u003c")};window.VER="${VERSION}";window.QURAN=${JSON.stringify(process.env.QURAN_URL || "https://server11.mp3quran.net/yasser/002.mp3")};window.FLASH_URL=${JSON.stringify(CONFIG.FLASH_URL)};(${client.toString()})()</script></body></html>`));
 
 mongoose.connect(CONFIG.MONGO_URI).then(() => col("faces").drop().catch(() => {})).then(initPush).then(startKids).then(() => app.listen(CONFIG.PORT, () => console.log("⚡ جوال فلاش شغال على " + CONFIG.PORT)))
   .catch(e => { console.error("❌ المونقو:", e.message); process.exit(1); });
