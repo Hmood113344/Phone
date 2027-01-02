@@ -1841,13 +1841,14 @@ function client() {
   function appMenu(a) {
     const n = a[0], extra = EXTRA.includes(a), locked = jp("al", "[]").includes(n);
     const m = document.createElement("div"); m.id = "am";
-    m.innerHTML = `<div><span class="app">${icon(a)}</span><b>${esc(label(n))}</b>${[["open", "📂 فتح"], ["first", "⬆️ نقل لأول الصفحة"], ["ren", "✏️ تغيير الاسم"], ["lock", locked ? "🔓 إلغاء قفل التطبيق" : "🔒 قفل برمز"], ["info", "ℹ️ معلومات التطبيق"], ["del", "🗑️ حذف التطبيق"]].map(x => `<button data-m="${x[0]}">${x[1]}</button>`).join("")}</div>`;
+    m.innerHTML = `<div><span class="app">${icon(a)}</span><b>${esc(label(n))}</b>${[["open", "📂 فتح"], ["first", "⬆️ نقل لأول الصفحة"], ["ren", "✏️ تغيير الاسم"], ["lock", locked ? "🔓 إلغاء قفل التطبيق" : "🔒 قفل برمز"], ["info", "ℹ️ معلومات التطبيق"], ["multi", "☑️ تحديد عدة تطبيقات"], ["del", "🗑️ حذف التطبيق"]].map(x => `<button data-m="${x[0]}">${x[1]}</button>`).join("")}</div>`;
     $("#phone").appendChild(m);
     m.onclick = async e => {
       const k = e.target.dataset && e.target.dataset.m;
       if (!k) { if (e.target === m) m.remove(); return; }
       m.remove();
       if (k === "open") return run(a);
+      if (k === "multi") return editMode(canDel(n) ? n : true);
       if (k === "info") return toast(label(n) + " • " + (extra ? "من ستور فلاش" : "تطبيق أساسي"));
       if (k === "first") save("ord", [n, ...jp("ord", "[]").filter(x => x !== n)]);
       if (k === "ren") { const t = await form("تغيير الاسم", [["الاسم الجديد"]]); if (!t) return; const all = jp("nm", "{}"); all[n] = String(t[0]).trim().slice(0, 14); save("nm", all); }
@@ -1866,13 +1867,15 @@ function client() {
   }
   function install(a) {
     const n = a[0]; if (n in loading) return;
-    loading[n] = 0; close(); home();
-    $("#apps").scrollTo({ left: -$("#apps").scrollWidth, behavior: "smooth" });
+    loading[n] = 0;
+    const btns = text => document.querySelectorAll(`[data-g="${n}"]`).forEach(b => b.textContent = text);
+    btns("0%"); home();
     const t = setInterval(() => {
       loading[n] += 2;
       const el = document.querySelector(`[data-n="${n}"]`); if (el) el.style.setProperty("--p", loading[n] + "%");
+      btns(loading[n] + "%");
       if (loading[n] < 100) return;
-      clearInterval(t); delete loading[n]; save("apps", [...new Set([...got(), n])]); home(); beep(1200, .15);
+      clearInterval(t); delete loading[n]; save("apps", [...new Set([...got(), n])]); btns("فتح"); home(); beep(1200, .15);
     }, 70);
   }
   // ===== إكس وحراج (صفحات) =====
@@ -2327,7 +2330,7 @@ function client() {
     const isGame = a => ["فلاش أركا", "الثعبان", "حرب الفضاء", "مطاردة الرياض", "كاسر الطوب", "2048"].includes(a[0]), find = n => EXTRA.find(a => a[0] === n);
     const DESC = { "واتساب": "راسل ربعك وسو قروبات", "شريحة MOI": "اشترك بالاتصال وشوف رصيدك", "تمارا": "أقساطك والشراء بالتقسيط", "فلاش أركا": "قدرات ومراحل وليزر", "الثعبان": "نيون ومستويات ونجمة ذهبية", "سناب": "صوّر وشارك لحظتك", "تيك توك": "مقاطع ما تخلص", "الملاحظات": "اكتب وانحفظ" };
     const state = a => { const have = got().includes(a[0]); return { have, sold: !have && cfg.sold.includes(a[0]) }; };
-    const get = a => { const t = state(a); return `<button class="get ${t.sold ? "red" : ""}" data-g="${esc(a[0])}">${a[0] in loading ? "..." : t.have ? "فتح" : t.sold ? "SOLD OUT" : "تحميل"}</button>`; };
+    const get = a => { const t = state(a); return `<button class="get ${t.sold ? "red" : ""}" data-g="${esc(a[0])}">${a[0] in loading ? loading[a[0]] + "%" : t.have ? "فتح" : t.sold ? "SOLD OUT" : "تحميل"}</button>`; };
     const line = (a, i) => `<div class="row item">${i ? `<b class="num">${i}</b>` : ""}<span class="app">${icon(a)}</span><div class="grow"><b>${a[0]}</b><small>${DESC[a[0]] || (isGame(a) ? "لعبة" : "تطبيق")}</small></div>${get(a)}</div>`;
     const hero = (n, emoji, tag, g) => `<div class="shero" style="--g:${g}"><small>${tag}</small><span>${emoji}</span><div class="row"><div class="grow"><b>${n}</b><small>${DESC[n]}</small></div>${get(find(n))}</div></div>`;
     const bind = () => document.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { const a = find(b.dataset.g), t = state(a); if (t.have) return run(a); if (t.sold) return toast("SOLD OUT من المتجر"); install(a); });
@@ -2484,11 +2487,30 @@ function client() {
 #cal h3{border-top:1px solid #222;padding-top:14px}#cal h3 small{display:block;color:#8e8e93;font-weight:400}.cal-ev{display:flex;align-items:center;gap:10px;background:#1c1c1e;border-right:4px solid #0a84ff;border-radius:12px;padding:12px;margin-bottom:8px}.cal-ev.hol{border-color:#30d158}.cal-ev b{flex:1}.cal-ev button{border:0;background:none;color:#ff453a}
 .cal-year{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.cal-year h4{margin:6px 0;color:#ff453a}.cal-mini{display:grid;grid-template-columns:repeat(7,1fr);font-size:9px;text-align:center}.cal-mini .now{background:#ff453a;border-radius:50%}
 </style>`);
+  let sel = null; // التطبيقات المحددة وقت وضع الحذف
+  const canDel = n => EXTRA.some(a => a[0] === n) && got().includes(n);
+  const editMode = on => { const x = $("#apps").scrollLeft; sel = on ? new Set(on === true ? [] : [on]) : null; if (navigator.vibrate) navigator.vibrate(30); home(); $("#apps").scrollLeft = x; };
+  function selBar() {
+    $("#dock").innerHTML = `<button class="selbtn red" id="seldel" ${sel.size ? "" : "disabled"}>🗑️ حذف (${sel.size})</button><button class="selbtn" id="selok">✓ تم</button>`;
+    $("#selok").onclick = () => editMode(false);
+    $("#seldel").onclick = async () => {
+      const names = [...sel];
+      for (const n of names) if (!(await unlocked(n))) return;
+      if (!(await ask("تحذف " + names.length + " تطبيق؟ (" + names.map(label).join("، ") + ")"))) return;
+      save("apps", got().filter(x => !names.includes(x))); editMode(false); toast("تم الحذف ✅");
+    };
+  }
   const icons = (el, list) => {
     el.innerHTML = list.map(a => `<div class="app ${cfg.locked.includes(a[0]) ? "lk" : ""} ${a[0] in loading ? "dl" : ""}" data-n="${a[0]}" style="--p:${loading[a[0]] || 0}%">${icon(a)}<span>${a[0] in loading ? "جاري التحميل" : esc(label(a[0]))}</span></div>`).join("");
     [...el.children].forEach((e, i) => {
       let t = 0, held = false, x = 0, y = 0;
       const stopHold = () => clearTimeout(t);
+      if (sel) {
+        const n = list[i][0], ok = canDel(n);
+        e.classList.add(ok ? "pick" : "nodel"); e.classList.toggle("on", sel.has(n));
+        e.onclick = () => { if (!ok) return toast("تطبيق أساسي ما ينحذف"); sel.has(n) ? sel.delete(n) : sel.add(n); e.classList.toggle("on", sel.has(n)); selBar(); };
+        return;
+      }
       e.onpointerdown = v => { held = false; x = v.clientX; y = v.clientY; if (!(list[i][0] in loading)) t = setTimeout(() => { held = true; if (navigator.vibrate) navigator.vibrate(30); appMenu(list[i]); }, 500); };
       e.onpointermove = v => { if (Math.abs(v.clientX - x) + Math.abs(v.clientY - y) > 12) stopHold(); };
       e.onpointerup = e.onpointercancel = e.onpointerleave = stopHold;
@@ -2503,7 +2525,14 @@ function client() {
     const sheets = Array.from({ length: Math.ceil(all.length / fit) }, (_, i) => all.slice(i * fit, i * fit + fit)), pages = sheets.length;
     $("#apps").innerHTML = '<div class="page"></div>'.repeat(pages);
     [...$("#apps").children].forEach((el, i) => icons(el, sheets[i]));
-    icons($("#dock"), DOCK);
+    if (sel) selBar(); else icons($("#dock"), DOCK);
+    // ضغطة مطولة على مكان فاضي = وضع التحديد
+    let hold = 0, hx = 0, hy = 0;
+    const box = $("#apps"), off = () => clearTimeout(hold);
+    box.onpointerdown = v => { off(); if (sel || v.target.closest(".app")) return; hx = v.clientX; hy = v.clientY; hold = setTimeout(() => editMode(true), 550); };
+    box.onpointermove = v => { if (Math.abs(v.clientX - hx) + Math.abs(v.clientY - hy) > 12) off(); };
+    box.onpointerup = box.onpointercancel = box.onpointerleave = off;
+    box.oncontextmenu = v => v.preventDefault();
     const dots = () => { const i = Math.round(Math.abs($("#apps").scrollLeft) / ($("#apps").clientWidth || 1)); $("#dots").textContent = pages > 1 ? Array.from({ length: pages }, (_, n) => n === i ? "●" : "○").join(" ") : ""; };
     $("#apps").onscroll = dots; dots();
     const wg = $("#widgets").children; wg[0].onclick = e => { const r = e.target.closest("[data-wg]"); wxApp(r ? r.dataset.wg : undefined); }; wg[1].onclick = () => calApp();
@@ -3058,7 +3087,7 @@ app.get("/", (q, r) => r.set("Cache-Control", "no-store").send(`<!DOCTYPE html><
 html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callout:none}*{touch-action:pan-x pan-y}input[type=range]{touch-action:none}input,textarea,select{font-size:16px!important}img{-webkit-user-drag:none}
 #pane{display:none;position:absolute;inset:0;z-index:24;background:#05080ff2;overflow-y:auto;padding:50px 16px 30px;direction:rtl}#pane.on{display:block;animation:drop .25s}@keyframes drop{from{transform:translateY(-100%)}}#pane h2{margin-bottom:14px}#pane button{width:100%;margin-top:10px}.nt{background:#1c2333;border-radius:18px;padding:12px;margin-bottom:8px}.nt small{color:#999}.cc{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}#pane .cc button{margin:0;aspect-ratio:1;border-radius:22px;background:#232b3d;color:#fff;font-size:13px}#pane .cc button.on{background:#0a84ff}.cc i{display:block;font-style:normal;font-size:28px}#pane label{display:block;background:#1c2333;border-radius:18px;padding:14px;margin-top:10px}#pane input[type=range]{width:100%;height:34px}
 
-.app{position:relative;-webkit-touch-callout:none}.app.dl i{filter:brightness(.45)}.app.dl:after{content:"";position:absolute;top:12px;left:50%;width:36px;height:36px;margin-left:-18px;border-radius:50%;border:2px solid #fff;background:conic-gradient(#fff var(--p),transparent 0);pointer-events:none}
+#apps{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}.app.pick i{animation:jig .25s infinite alternate}.app.pick:before{content:"";position:absolute;top:-5px;right:calc(50% - 38px);width:22px;height:22px;border-radius:50%;border:2px solid #fff;background:#0008;color:#fff;font-size:14px;line-height:22px;z-index:2}.app.pick.on:before{content:"✓";background:#0a84ff}.app.nodel{opacity:.4}@keyframes jig{from{transform:rotate(-2.5deg)}to{transform:rotate(2.5deg)}}.selbtn{grid-column:span 2;height:60px;border:0;border-radius:18px;background:#ffffff33;color:#fff;font-size:17px;font-weight:700}.selbtn.red{background:#ff3b30}.selbtn:disabled{opacity:.45}.app{position:relative;-webkit-touch-callout:none}.app.dl i{filter:brightness(.45)}.app.dl:after{content:"";position:absolute;top:12px;left:50%;width:36px;height:36px;margin-left:-18px;border-radius:50%;border:2px solid #fff;background:conic-gradient(#fff var(--p),transparent 0);pointer-events:none}
 #am{position:absolute;inset:0;z-index:24;background:#000b;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);display:grid;place-items:center;direction:rtl}#am>div{width:250px;text-align:center}#am button{display:block;width:100%;margin:0;border-radius:0;background:#2a3042;color:#fff;text-align:right;padding:13px 16px;border-bottom:1px solid #ffffff1c}#am button[data-m=open]{border-radius:14px 14px 0 0;margin-top:10px}#am button[data-m=del]{color:#ff453a;border-radius:0 0 14px 14px}
 
 #win[data-app="الإعدادات"] #body{zoom:var(--fs,1);direction:rtl}#win:not([data-app="الإعدادات"]) #body{zoom:var(--fs,1)}.sg{background:#1c1c1e;border-radius:14px;overflow:hidden;margin-bottom:18px}.sr{display:flex;align-items:center;gap:12px;width:100%;margin:0;padding:12px 14px;border-radius:0;background:none;color:#fff;text-align:right;border-bottom:1px solid #ffffff14;font-weight:400}.sr span{flex:1}.sr small{color:#8e8e93}.sr small.red{color:#ff453a}.sr em{font-style:normal;color:#636366}.sr>i{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;font-style:normal}.sr>i.av{width:56px;height:56px;border-radius:50%;background:#555;font-size:26px}.sr u{width:50px;height:30px;border-radius:20px;background:#39393d;position:relative}.sr u:after{content:"";position:absolute;top:2px;right:2px;width:26px;height:26px;border-radius:50%;background:#fff;transition:.2s}.sr u.on{background:#34c759}.sr u.on:after{right:22px}#bk{background:none;color:#0a84ff;padding:4px 0}.sl{display:block;padding:12px 14px}.sl input{display:block;width:100%;margin-top:8px}.walls{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:18px}.walls button{aspect-ratio:9/16;border-radius:16px;border:1px solid #ffffff33;color:#fff}
