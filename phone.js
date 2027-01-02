@@ -263,11 +263,11 @@ app.post("/ph/cyflag", express.json(), (q, r) => {
 });
 // ===== مجلس فلاش: رومات الديسكورد حسب رتب العضو =====
 const DC_GUILD = process.env.DISCORD_GUILD_ID || "1497233353030766662", dcCache = new Map(), dcLast = new Map();
-async function dc(path, ms = 0, body) {
+async function dc(path, ms = 0, body, method) {
   const hit = dcCache.get(path); if (!body && hit && Date.now() - hit.at < ms) return hit.v;
-  const res = await fetch("https://discord.com/api/v10" + path, { method: body ? "POST" : "GET", headers: { Authorization: "Bot " + process.env.DISCORD_BOT_TOKEN, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  const res = await fetch("https://discord.com/api/v10" + path, { method: method || (body ? "POST" : "GET"), headers: { Authorization: "Bot " + process.env.DISCORD_BOT_TOKEN, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
   if (!res.ok) { console.log("❌ مجلس:", res.status, path.split("/").slice(0, 3).join("/")); throw new Error("ديسكورد ما رد (" + res.status + ")"); }
-  const v = await res.json(); if (!body) { if (dcCache.size > 800) dcCache.clear(); dcCache.set(path, { v, at: Date.now() }); } return v;
+  const v = res.status === 204 ? {} : await res.json(); if (!body) { if (dcCache.size > 800) dcCache.clear(); dcCache.set(path, { v, at: Date.now() }); } return v;
 }
 async function dcView(uid) {
   const g = "/guilds/" + DC_GUILD;
@@ -299,14 +299,23 @@ const dcRoute = f => async (q, r) => {
   } catch (e) { r.status(502).json({ error: e.message }); }
 };
 app.get("/api/dc", auth, dcRoute((q, v) => ({ server: v.guild.name, nick: v.nick, roles: v.roles, rooms: v.rooms, guild: DC_GUILD })));
-app.get("/api/dc/:id", auth, dcRoute(async (q, v, room) => (await dc("/channels/" + room.id + "/messages?limit=40", 4000)).slice().reverse().map(x => ({
-  id: x.id, name: x.author.global_name || x.author.username, at: x.timestamp,
-  img: (x.attachments || []).filter(a => (a.content_type || "").startsWith("image/")).map(a => a.url)[0] || "",
-  text: (x.content || (x.embeds || []).map(e => [e.title, e.description].filter(Boolean).join("\n")).join("\n"))
-    .replace(/<@!?(\d+)>/g, (s, id) => "@" + ((x.mentions || []).find(u => u.id === id) || { username: "عضو" }).username)
-    .replace(/<@&(\d+)>/g, (s, id) => "@" + (v.guild.roles.find(o => o.id === id) || { name: "رتبة" }).name)
-    .replace(/<#(\d+)>/g, (s, id) => "#" + (v.rooms.find(o => o.id === id) || { name: "روم" }).name)
-}))));
+async function majlisWebhook(room) {
+  let h = (await dc("/channels/" + room.id + "/webhooks", 600000)).find(x => x.token && x.name === "majlis");
+  if (!h) { h = await dc("/channels/" + room.id + "/webhooks", 0, { name: "majlis" }); dcCache.delete("/channels/" + room.id + "/webhooks"); }
+  return h;
+}
+app.get("/api/dc/:id", auth, dcRoute(async (q, v, room) => {
+  const msgs = (await dc("/channels/" + room.id + "/messages?limit=40", 4000)).slice().reverse();
+  const mine = new Set((await col("majlisMsgs").find({ _id: { $in: msgs.map(x => x.id) }, uid: q.me._id }).toArray()).map(x => x._id));
+  return msgs.map(x => ({
+    id: x.id, name: x.author.global_name || x.author.username, at: x.timestamp, mine: mine.has(x.id),
+    img: (x.attachments || []).filter(a => (a.content_type || "").startsWith("image/")).map(a => a.url)[0] || "",
+    text: (x.content || (x.embeds || []).map(e => [e.title, e.description].filter(Boolean).join("\n")).join("\n"))
+      .replace(/<@!?(\d+)>/g, (s, id) => "@" + ((x.mentions || []).find(u => u.id === id) || { username: "عضو" }).username)
+      .replace(/<@&(\d+)>/g, (s, id) => "@" + (v.guild.roles.find(o => o.id === id) || { name: "رتبة" }).name)
+      .replace(/<#(\d+)>/g, (s, id) => "#" + (v.rooms.find(o => o.id === id) || { name: "روم" }).name)
+  }));
+}));
 app.post("/api/dc/:id", express.json(), auth, dcRoute(async (q, v, room) => {
   const text = String(q.body.text || "").trim().slice(0, 1000);
   if (q.me.muted > Date.now()) throw new Error("أنت مكتوم من الأمن السيبراني");
@@ -314,10 +323,29 @@ app.post("/api/dc/:id", express.json(), auth, dcRoute(async (q, v, room) => {
   if (!text) throw new Error("اكتب شي");
   if (Date.now() - (dcLast.get(q.me._id) || 0) < 2000) throw new Error("على مهلك");
   dcLast.set(q.me._id, Date.now()); cyText(q.me.name, text);
-  let h = (await dc("/channels/" + room.id + "/webhooks", 600000)).find(x => x.token && x.name === "majlis");
-  if (!h) { h = await dc("/channels/" + room.id + "/webhooks", 0, { name: "majlis" }); dcCache.delete("/channels/" + room.id + "/webhooks"); }
-  const u = v.m.user;
-  await dc("/webhooks/" + h.id + "/" + h.token + "?wait=true", 0, { content: text, username: v.nick.slice(0, 80), avatar_url: u.avatar ? "https://cdn.discordapp.com/avatars/" + u.id + "/" + u.avatar + ".png" : undefined, allowed_mentions: { parse: [] } });
+  const h = await majlisWebhook(room), u = v.m.user;
+  const sent = await dc("/webhooks/" + h.id + "/" + h.token + "?wait=true", 0, { content: text, username: v.nick.slice(0, 80), avatar_url: u.avatar ? "https://cdn.discordapp.com/avatars/" + u.id + "/" + u.avatar + ".png" : undefined, allowed_mentions: { parse: [] } });
+  if (sent && sent.id) await col("majlisMsgs").insertOne({ _id: sent.id, uid: q.me._id, room: room.id, at: Date.now() });
+  dcCache.delete("/channels/" + room.id + "/messages?limit=40");
+  return { ok: 1 };
+}));
+app.post("/api/dc/:id/edit", express.json(), auth, dcRoute(async (q, v, room) => {
+  const mid = String(q.body.mid || ""), text = String(q.body.text || "").trim().slice(0, 1000);
+  const rec = await col("majlisMsgs").findOne({ _id: mid, uid: q.me._id, room: room.id });
+  if (!rec) throw new Error("ما تقدر تعدّل هالرسالة");
+  if (!text) throw new Error("اكتب شي");
+  const h = await majlisWebhook(room);
+  await dc("/webhooks/" + h.id + "/" + h.token + "/messages/" + mid, 0, { content: text }, "PATCH");
+  dcCache.delete("/channels/" + room.id + "/messages?limit=40");
+  return { ok: 1 };
+}));
+app.post("/api/dc/:id/del", express.json(), auth, dcRoute(async (q, v, room) => {
+  const mid = String(q.body.mid || "");
+  const rec = await col("majlisMsgs").findOne({ _id: mid, uid: q.me._id, room: room.id });
+  if (!rec) throw new Error("ما تقدر تحذف هالرسالة");
+  const h = await majlisWebhook(room);
+  await dc("/webhooks/" + h.id + "/" + h.token + "/messages/" + mid, 0, {}, "DELETE");
+  await col("majlisMsgs").deleteOne({ _id: mid });
   dcCache.delete("/channels/" + room.id + "/messages?limit=40");
   return { ok: 1 };
 }));
@@ -465,6 +493,31 @@ app.get("/api/cy/data", auth, wrap(async (q, r) => {
   const users = await col("users").find({}, { projection: { name: 1, rank: 1, unit: 1, duty: 1 } }).toArray();
   r.json({ me, users, msgs: await all("items"), sent: await col("cyalerts").find({ sentAt: { $ne: null } }).sort({ sentAt: -1 }).limit(30).toArray(), ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
 }));
+app.get("/api/cy/wa", auth, wrap(async (q, r) => {
+  const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
+  const rows = await col("items").find({ ch: /^wa_/ }).sort({ at: -1 }).limit(3000).toArray();
+  const users = await col("users").find({}, { projection: { name: 1 } }).toArray();
+  const nm = id => (users.find(u => u._id === id) || {}).name || id;
+  const seen = new Map();
+  for (const x of rows) if (!seen.has(x.ch)) seen.set(x.ch, x);
+  const threads = [...seen.entries()].map(([ch, last]) => {
+    let kind = "dm", label = "";
+    if (ch.startsWith("wa_grp_")) { kind = "grp"; label = "قطاع " + ch.slice(7); }
+    else if (ch.startsWith("wa_pg_")) { kind = "pg"; label = "قروب خاص"; }
+    else { const [a, b] = ch.slice(3).split("_"); label = nm(a) + " ↔ " + nm(b); }
+    return { ch, kind, label, last: last.text || (last.img ? "📷 صورة" : ""), at: last.at };
+  });
+  const pgIds = threads.filter(t => t.kind === "pg").map(t => t.ch.slice(6));
+  if (pgIds.length) { const pgs = await col("pgroups").find({ _id: { $in: pgIds } }).toArray(); threads.forEach(t => { if (t.kind === "pg") t.label = (pgs.find(g => g._id === t.ch.slice(6)) || {}).name || "قروب خاص"; }); }
+  threads.sort((a, b) => b.at - a.at);
+  r.json(threads);
+}));
+app.get("/api/cy/wa/:ch", auth, wrap(async (q, r) => {
+  const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
+  const ch = decodeURIComponent(q.params.ch);
+  if (!/^wa_/.test(ch)) return r.status(400).json({ error: "قناة غير صحيحة" });
+  r.json(await col("items").find({ ch }).sort({ at: -1 }).limit(120).toArray());
+}));
 app.get("/api/cy/user/:id", auth, wrap(async (q, r) => {
   if (!(await cyRole(q)).member) return r.status(403).json({ error: "ممنوع" });
   const u = await col("users").findOne({ _id: q.params.id }); if (!u) return r.status(404).json({ error: "ما لقيناه" });
@@ -498,14 +551,12 @@ app.post("/api/cy/do", auth, wrap(async (q, r) => {
     if (!old) {
       cySig.set(c.cid, { mon: q.me._id, sid: String(now), legs: {} });
       await log("استمع لمكالمة " + c.name);
-      c.ids.forEach(id => realPush(id, "🎧 الأمن السيبراني", "الأمن السيبراني يستمع الآن على مكالمتك").catch(() => {}));
     }
   }
   if (b.act === "answer") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id && s.legs[b.uid]) s.legs[b.uid].answer = b.sdp; }
   if (b.act === "talk") {
     const s = cySig.get(b.cid); if (!s || s.mon !== q.me._id) return no("مب أنت اللي تستمع على هذي المكالمة");
     const c = cyLive().find(x => x.cid === b.cid); if (!c) return no("المكالمة انتهت");
-    c.ids.forEach(id => realPush(id, "🎧 مراقب الأمن السيبراني", b.on ? "يتكلم الآن معكم" : "توقف عن الكلام").catch(() => {}));
   }
   if (b.act === "unlisten") { const s = cySig.get(b.cid); if (s && s.mon === q.me._id) cySig.delete(b.cid); }
   if (b.act === "duty") await col("users").updateOne({ _id: q.me._id }, { $set: { duty: !q.me.duty } });
@@ -723,6 +774,61 @@ app.post("/api/g/:u", auth, wrap(async (q, r) => {
   if (say) {
     await col("items").insertOne({ ch: "wa_grp_" + u, uid: q.me._id, name: q.me.name, text: say, urgent: a === "urgent", img: "", likes: [], at: Date.now() });
     for (const m of await col("users").find({ unit: u }).toArray()) if (m._id !== q.me._id && !g.kicked.includes(m._id)) push(m._id, { t: "wa", from: "g:" + u, name: u, text: say });
+  }
+  r.json({ ok: 1 });
+}));
+// ===== قروبات خاصة بالواتس (ينشئها المستخدم ويضيف فيها من يبي) =====
+const pgId = () => crypto.randomBytes(6).toString("hex");
+const pgrp = async (me, id) => {
+  const g = await col("pgroups").findOne({ _id: id });
+  if (!g) return { g: null, ok: false };
+  const role = g.roles[me._id] || "", ok = g.members.includes(me._id) && !g.kicked.includes(me._id);
+  return { g, role, ok, chief: g.owner === me._id || role === "مشرف", staff: g.owner === me._id || role === "مشرف" };
+};
+app.get("/api/pgroups", auth, wrap(async (q, r) => {
+  const list = await col("pgroups").find({ members: q.me._id, kicked: { $ne: q.me._id } }).toArray();
+  r.json(list.map(g => ({ _id: g._id, name: g.name })));
+}));
+app.post("/api/pgroups", auth, wrap(async (q, r) => {
+  const name = txt(q.body.name, 30); if (!name) return r.status(400).json({ error: "اكتب اسم القروب" });
+  const ids = [...new Set([q.me._id, ...[].concat(q.body.members || []).map(String).slice(0, 50)])];
+  const found = (await col("users").find({ _id: { $in: ids } }).toArray()).map(u => u._id);
+  if (found.length < 2) return r.status(400).json({ error: "ضيف عضو وحد ع الأقل" });
+  const _id = pgId();
+  await col("pgroups").insertOne({ _id, name, owner: q.me._id, members: found, roles: {}, muted: [], kicked: [], pin: "", log: [], at: Date.now() });
+  r.json({ ok: 1, id: _id });
+}));
+app.get("/api/pg/:id", auth, wrap(async (q, r) => {
+  const x = await pgrp(q.me, q.params.id); if (!x.ok) return r.status(403).json({ error: "مو من أعضاء القروب" });
+  const members = (await col("users").find({ _id: { $in: x.g.members } }).toArray()).map(m => ({ _id: m._id, name: m.name, rank: m.rank || "", role: x.g.roles[m._id] || "", num: m.num, out: x.g.kicked.includes(m._id), mute: x.g.muted.includes(m._id) }));
+  const msgs = await col("items").find({ ch: "wa_pg_" + q.params.id }).sort({ at: -1 }).limit(60).toArray();
+  r.json({ ...x, ok: 1, name: x.g.name, owner: x.g.owner === q.me._id, members, msgs });
+}));
+app.post("/api/pg/:id", auth, wrap(async (q, r) => {
+  const id = q.params.id, { g, ok, chief, staff } = await pgrp(q.me, id), a = q.body.a, mid = txt(q.body.id, 10), text = txt(q.body.text, 400), no = e => r.status(403).json({ error: e });
+  if (!ok) return no("مو من أعضاء القروب");
+  const flip = l => l.includes(mid) ? l.filter(i => i !== mid) : [...l, mid];
+  const note = t => { g.log = [q.me.name + " " + t, ...(g.log || [])].slice(0, 30); };
+  let say = "";
+  if (a === "send") {
+    if (!text || g.muted.includes(q.me._id)) return no("ما تقدر ترسل الحين");
+    if (Date.now() - (last.get(q.me._id) || 0) < 1000) return no("شوي شوي"); last.set(q.me._id, Date.now()); say = text; cyText(q.me.name, text);
+  } else if (a === "add" && staff) {
+    const u = await col("users").findOne({ num: txt(q.body.num, 10) });
+    if (!u) return no("ما فيه رقم بهذا الشكل");
+    if (!g.members.includes(u._id)) { g.members.push(u._id); note("ضاف " + u.name); }
+    else if (g.kicked.includes(u._id)) { g.kicked = g.kicked.filter(i => i !== u._id); note("رجّع " + u.name); }
+  } else if (a === "mute" && staff && mid !== g.owner) { g.muted = flip(g.muted); }
+  else if (a === "kick" && staff && mid !== g.owner) { g.kicked = flip(g.kicked); delete g.roles[mid]; note("طرد/رجّع عضو"); }
+  else if (a === "role" && chief && mid !== g.owner) { const v = q.body.v === "مشرف" ? "مشرف" : ""; if (v) g.roles[mid] = v; else delete g.roles[mid]; }
+  else if (a === "name" && chief) g.name = txt(text, 30) || g.name;
+  else if (a === "pin" && staff) g.pin = text;
+  else if (a === "leave") { g.members = g.members.filter(i => i !== q.me._id); delete g.roles[q.me._id]; }
+  else return no("ما عندك صلاحية");
+  await col("pgroups").replaceOne({ _id: id }, g);
+  if (say) {
+    await col("items").insertOne({ ch: "wa_pg_" + id, uid: q.me._id, name: q.me.name, text: say, img: "", likes: [], at: Date.now() });
+    for (const m of g.members) if (m !== q.me._id && !g.kicked.includes(m)) push(m, { t: "wa", from: "pg:" + id, name: g.name, text: say });
   }
   r.json({ ok: 1 });
 }));
@@ -944,7 +1050,7 @@ function client() {
   }
   async function contacts() {
     const a = (await api("contacts")).sort((x, y) => !!y.fav - !!x.fav || x.name.localeCompare(y.name, "ar"));
-    open("الجهات", `<p class="dim" style="text-align:center">🛡️ الرسائل مراقبة من الأمن السيبراني</p><input id="q" placeholder="بحث"><button id="cadd" class="wide">➕ جهة اتصال جديدة</button><div id="list"></div>`);
+    open("الجهات", `<input id="q" placeholder="بحث"><button id="cadd" class="wide">➕ جهة اتصال جديدة</button><div id="list"></div>`);
     api("sms").then(m => { if (m.length && $("#list")) $("#list").insertAdjacentHTML("beforebegin", `<div class="card"><b>🟢 WhatsApp</b><p>${esc(m[0].text)}</p></div>`); }).catch(() => {});
     const draw = () => {
       $("#list").innerHTML = a.filter(u => u.name.includes($("#q").value)).map(u => `<div class="card row" data-u="${u._id}">${face(u)}<div style="flex:1"><b>${esc(u.name)} ${u.fav ? "⭐" : ""}</b><p class="dim">${esc(u.tag || "")} ${esc(u.num)}</p></div><button data-e="${u._id}">${u.saved ? "✏️" : "➕"}</button></div>`).join("") || `<p class="dim">ما عندك جهات اتصال، أضف أول واحد</p>`;
@@ -1038,7 +1144,7 @@ function client() {
     const row = m => `<div style="padding:9px 0;border-bottom:1px solid #ffffff12"><b>${esc(m.name)}</b> <small style="color:#ffd166">${esc(m.role)}</small> ${m.mute ? "🔇" : ""}<br><small>${esc(m.rank)}</small><div>${m._id === me._id ? "" : (d.staff ? btn("mute", m.mute ? "فك الكتم" : "كتم", m._id) : "") + (d.chief ? btn("kick", m.out ? "رجّعه" : "طرد", m._id) : "")}${d.boss && !m.out ? `<select data-r="${m._id}" style="width:auto">${["", "قائد", "نائب", "مسؤول الأفراد"].map(v => `<option value="${v}" ${v === m.role ? "selected" : ""}>${v || "عضو"}</option>`).join("")}</select>` : ""}</div></div>`;
     const missing = g.att ? on.filter(m => !g.att.ids.includes(m._id)).map(m => m.name) : [];
     waPeer = "";
-    open("واتساب", `<div class="wa"><div class="wahd"><button id="wbk">›</button></div><div class="wah" style="background:linear-gradient(135deg,#128c7e,#1e3a8a);border-radius:26px"><i>🛡️</i><h2>قطاع ${esc(u)}</h2><small>قروب معتمد ✅ · ${on.length} عضو</small></div><div style="text-align:center">${d.staff ? btn("att", "📋 تحضير") + btn("pin", "📌 تثبيت") + btn("only", g.only ? "📢 افتح للكل" : "📢 الإشراف بس") : ""}</div>${d.staff && g.att ? card(`<p>ما حضر: ${esc(missing.join("، ") || "الكل حاضر ✅")}</p>`) : ""}${card(`<h4>⭐ الإشراف</h4>` + (on.filter(m => m.role).map(row).join("") || "<p>ما تعيّن أحد</p>"))}${card(`<h4>👥 الأعضاء</h4>` + on.filter(m => !m.role).map(row).join(""))}${d.chief ? card(`<h4>🚫 المطرودين</h4>` + d.members.filter(m => m.out).map(row).join("")) : ""}${d.staff ? card(`<h4>🧾 السجل</h4>${(g.log || []).map(l => `<p>${esc(l)}</p>`).join("")}`) : ""}<p style="text-align:center;color:#8696a0">🛡️ مراقب من الأمن السيبراني</p></div>`);
+    open("واتساب", `<div class="wa"><div class="wahd"><button id="wbk">›</button></div><div class="wah" style="background:linear-gradient(135deg,#128c7e,#1e3a8a);border-radius:26px"><i>🛡️</i><h2>قطاع ${esc(u)}</h2><small>قروب معتمد ✅ · ${on.length} عضو</small></div><div style="text-align:center">${d.staff ? btn("att", "📋 تحضير") + btn("pin", "📌 تثبيت") + btn("only", g.only ? "📢 افتح للكل" : "📢 الإشراف بس") : ""}</div>${d.staff && g.att ? card(`<p>ما حضر: ${esc(missing.join("، ") || "الكل حاضر ✅")}</p>`) : ""}${card(`<h4>⭐ الإشراف</h4>` + (on.filter(m => m.role).map(row).join("") || "<p>ما تعيّن أحد</p>"))}${card(`<h4>👥 الأعضاء</h4>` + on.filter(m => !m.role).map(row).join(""))}${d.chief ? card(`<h4>🚫 المطرودين</h4>` + d.members.filter(m => m.out).map(row).join("")) : ""}${d.staff ? card(`<h4>🧾 السجل</h4>${(g.log || []).map(l => `<p>${esc(l)}</p>`).join("")}`) : ""}</div>`);
     $("#wbk").onclick = () => gDraw(u);
     document.querySelectorAll("[data-a]").forEach(b => b.onclick = () => { const a = b.dataset.a; let text = ""; if (a === "pin") { contactPin(u); return; } gAct(u, { a, id: b.dataset.id, text }, gInfo); });
     document.querySelectorAll("[data-r]").forEach(e => e.onchange = () => gAct(u, { a: "role", id: e.dataset.r, v: e.value }, gInfo));
@@ -1046,6 +1152,40 @@ function client() {
   function contactPin(u) {
     open("تثبيت رسالة", `<input id="pt" maxlength="200" placeholder="تعليمات القطاع"><button id="pg" class="wide">📌 تثبيت</button>`);
     $("#pg").onclick = () => gAct(u, { a: "pin", text: $("#pt").value }, gInfo);
+  }
+  const pgApi = (id, body) => api("pg/" + encodeURIComponent(id), body);
+  const pgAct = async (id, body, then) => { try { await pgApi(id, body); then(id); } catch (e) { toast(e.message || "ما قدر"); } };
+  async function pgDraw(id) {
+    const d = await pgApi(id), g = d.g; waPeer = "pg:" + id;
+    if (!$(`#gm[data-u="${id}"]`)) {
+      open("واتساب", `<div class="wa"><div class="wahd watop"><button id="wbk">›</button><h2 id="gn" style="cursor:pointer;font-size:20px">👥 ${esc(d.name)}</h2></div><div id="gm" class="wamain" data-u="${esc(id)}"></div><div class="wabar"><input id="wt2" class="wai" maxlength="400" placeholder="اكتب رسالة"><button id="ws" class="wab">➤</button></div></div>`);
+      $("#wbk").onclick = () => waPage(); $("#gn").onclick = () => pgInfo(id);
+      const send = () => { const text = $("#wt2").value.trim(); if (text) pgAct(id, { a: "send", text }, () => { $("#wt2").value = ""; pgDraw(id); }); };
+      $("#ws").onclick = send;
+    }
+    $("#gm").innerHTML = (g.pin ? `<div class="war">📌 ${esc(g.pin)}</div>` : "") + d.msgs.reverse().map(x => `<div class="wam ${x.uid === me._id ? "me" : ""}"><b style="font-size:12px;color:#7dffa9">${esc(x.name)}</b><br>${esc(x.text)}<small>${t12(new Date(x.at))}</small></div>`).join("");
+    $("#ws").scrollIntoView({ block: "end" });
+  }
+  async function pgInfo(id) {
+    const d = await pgApi(id), g = d.g, on = d.members.filter(m => !m.out), card = h => `<div style="background:#ffffff0d;border-radius:20px;padding:6px 12px;margin:10px 0">${h}</div>`;
+    const btn = (a, t, v = "") => `<button data-a="${a}" data-id="${v}" style="border:0;border-radius:14px;padding:9px 11px;margin:3px;background:#25d36622;color:#7dffa9">${t}</button>`;
+    const row = m => `<div style="padding:9px 0;border-bottom:1px solid #ffffff12"><b>${esc(m.name)}</b> ${m._id === g.owner ? "👑" : ""} <small style="color:#ffd166">${esc(m.role)}</small> ${m.mute ? "🔇" : ""}<br><small>${esc(m.rank)}</small><div>${m._id === me._id || m._id === g.owner ? "" : (d.staff ? btn("mute", m.mute ? "فك الكتم" : "كتم", m._id) : "") + (d.chief ? btn("kick", m.out ? "رجّعه" : "طرد", m._id) : "") + (d.chief ? `<select data-r="${m._id}" style="width:auto">${["", "مشرف"].map(v => `<option value="${v}" ${v === m.role ? "selected" : ""}>${v || "عضو"}</option>`).join("")}</select>` : "")}</div></div>`;
+    waPeer = "";
+    open("واتساب", `<div class="wa"><div class="wahd"><button id="wbk">›</button></div><div class="wah" style="background:linear-gradient(135deg,#25d366,#128c7e);border-radius:26px"><i>👥</i><h2 id="pgn" style="cursor:${d.chief ? "pointer" : "default"}">${esc(g.name)}</h2><small>قروب خاص · ${on.length} عضو</small></div>${d.staff ? `<input id="padd" class="wai" placeholder="أضف برقم الجوال" dir="ltr">` : ""}<div style="text-align:center">${d.staff ? btn("pin", "📌 تثبيت") : ""}${btn("leave", "🚪 مغادرة القروب")}</div>${card(`<h4>👥 الأعضاء</h4>` + on.map(row).join(""))}${d.chief ? card(`<h4>🚫 المطرودين</h4>` + d.members.filter(m => m.out).map(row).join("") || "") : ""}${d.staff ? card(`<h4>🧾 السجل</h4>${(g.log || []).map(l => `<p>${esc(l)}</p>`).join("")}`) : ""}</div>`);
+    $("#wbk").onclick = () => pgDraw(id);
+    if ($("#pgn") && d.chief) $("#pgn").onclick = () => { const v = prompt("اسم القروب", g.name); if (v && v.trim()) pgAct(id, { a: "name", text: v.trim() }, pgInfo); };
+    document.querySelectorAll("[data-a]").forEach(b => b.onclick = () => { const a = b.dataset.a; if (a === "pin") { const v = prompt("تعليمات القروب", g.pin || ""); if (v !== null) pgAct(id, { a: "pin", text: v }, pgInfo); return; } if (a === "leave") { if (confirm("تبي تطلع من القروب؟")) pgAct(id, { a: "leave" }, waPage); return; } pgAct(id, { a, id: b.dataset.id }, pgInfo); });
+    document.querySelectorAll("[data-r]").forEach(e => e.onchange = () => pgAct(id, { a: "role", id: e.dataset.r, v: e.value }, pgInfo));
+    if ($("#padd")) $("#padd").onkeydown = e => { if (e.key === "Enter" && e.target.value.trim()) pgAct(id, { a: "add", num: e.target.value.trim() }, pgInfo); };
+  }
+  function pgNew() {
+    open("قروب جديد", `<input id="pgnm" class="wai" maxlength="30" placeholder="اسم القروب"><h4>اختر الأعضاء</h4>${waU.map((u, i) => `<label class="war" style="cursor:pointer"><input type="checkbox" data-pm="${i}">${waAv(u)}<div><b>${esc(u.name)}</b></div></label>`).join("") || `<p class="wah">ضيف جهات اتصال أول</p>`}<button id="pgc" class="wab">إنشاء القروب</button>`);
+    $("#pgc").onclick = async () => {
+      const name = $("#pgnm").value.trim(); if (!name) return toast("اكتب اسم القروب");
+      const members = [...document.querySelectorAll("[data-pm]:checked")].map(e => waU[e.dataset.pm]._id);
+      if (!members.length) return toast("اختر عضو وحد ع الأقل");
+      try { const d = await api("pgroups", { name, members }); pgDraw(d.id); } catch (e) { toast(e.message || "ما قدر"); }
+    };
   }
   async function callLog() {
     const a = await api("calllog");
@@ -1064,23 +1204,20 @@ function client() {
     $("#cam").onchange = add; $("#pick").onchange = add;
     document.querySelectorAll("[data-i]").forEach(e => e.onclick = () => { const x = a[e.dataset.i]; open("الاستديو", `<img src="${x.img}" style="width:100%;border-radius:16px"><button id="pb" class="wide">رجوع</button><button id="pd" class="wide">🗑️ حذف</button>`); $("#pb").onclick = camera; $("#pd").onclick = async () => { await api("photos", { del: x.at }); camera(); }; });
   }
-  setInterval(() => {
-    const l = $("#lock"); if (!l) return;
-    let box = $("#lnt");
-    if (!box) { l.insertAdjacentHTML("beforeend", `<div id="lnt" style="position:absolute;left:8%;right:8%;bottom:70px;z-index:5;pointer-events:none;direction:rtl"></div>`); box = $("#lnt"); }
-    box.innerHTML = alerts.slice(0, 3).map(n => `<div style="background:#ffffffd9;color:#111;border-radius:18px;padding:8px 14px;margin-top:6px"><b>${esc(n.title)}</b><div>${esc(n.text)}</div></div>`).join("");
-  }, 2000);
+  const clearLnt = () => { const b = document.getElementById("lnt"); if (b) b.remove(); };
   async function waPage(tab = "chats") {
     waPeer = "";
-    waU = (await api("wahome")).users; const gs = await api("groups"); const m = await api("me"); me = { ...me, ...m };
+    waU = (await api("wahome")).users; const gs = await api("groups"); const pgs = await api("pgroups"); const m = await api("me"); me = { ...me, ...m };
     let body = "";
-    if (tab === "chats") body = `<p style="text-align:center;font-size:12px;color:#8696a0">🛡️ مراقب من الأمن السيبراني</p><button id="waadd" class="wab">➕ إضافة جهة اتصال</button>${gs.map(u => `<div class="war" data-gr="${esc(u)}">👥 <div><b>قطاع ${esc(u)}</b><p>قروب معتمد ✅</p></div></div>`).join("")}<input id="waq" class="wai" placeholder="🔎 ابحث">` + (waU.map((u, i) => waRow(u, i, u.last || u.about || u.num, u.at ? `<small>${t12(new Date(u.at))}</small>` : "")).join("") || `<p class="wah">أضف رقم صاحبك عشان تسولف معه</p>`);
+    if (tab === "chats") body = `<button id="waadd" class="wab">➕ إضافة جهة اتصال</button><button id="wapgnew" class="wab" style="margin-top:6px;background:linear-gradient(90deg,#8a7dff,#5d3af7);color:#fff">👥 قروب خاص جديد</button>${gs.map(u => `<div class="war" data-gr="${esc(u)}">👥 <div><b>قطاع ${esc(u)}</b><p>قروب معتمد ✅</p></div></div>`).join("")}${pgs.map(g => `<div class="war" data-pgr="${esc(g._id)}">👥 <div><b>${esc(g.name)}</b><p>قروب خاص</p></div></div>`).join("")}<input id="waq" class="wai" placeholder="🔎 ابحث">` + (waU.map((u, i) => waRow(u, i, u.last || u.about || u.num, u.at ? `<small>${t12(new Date(u.at))}</small>` : "", !!(u.st && Date.now() - u.stAt < 864e5))).join("") || `<p class="wah">أضف رقم صاحبك عشان تسولف معه</p>`);
     if (tab === "status") body = `<input id="wst" class="wai" maxlength="140" placeholder="وش في بالك؟"><button id="wsp" class="wab">نشر الحالة (٢٤ ساعة)</button>${me.waSt && Date.now() - me.waStAt < 864e5 ? `<div class="war">${waAv(me, true)}<div><b>حالتي</b><p>${esc(me.waSt)}</p></div></div>` : ""}<h4>آخر الحالات</h4>` + (waU.map((u, i) => u.st ? waRow(u, i, u.st, `<small>${t12(new Date(u.stAt))}</small>`, true) : "").join("") || `<p class="wah">ما فيه حالات</p>`);
     if (tab === "calls") body = waU.map((u, i) => waRow(u, i, u.num || "", `<button data-c="${i}">📞</button>`)).join("") || `<p class="wah">ما فيه أحد تتصل عليه</p>`;
     if (tab === "me") body = `<div class="wah"><i>${esc(me.name[0])}</i><h2>${esc(me.name)}</h2><p dir="ltr">${esc(me.num)}</p><input id="wab" class="wai" maxlength="80" placeholder="نبذة عنك" value="${esc(me.waAbout || "").replace(/"/g, "&quot;")}"><button id="wsv" class="wab">حفظ</button></div>`;
     open("واتساب", `<div class="wa"><div class="wahd"><h2>واتساب</h2></div><div class="wamain">${body}</div><div class="wanav">${[["chats", "💬", "المحادثات"], ["status", "⭕", "الحالات"], ["calls", "📞", "المكالمات"], ["me", "👤", "حسابي"]].map(t => `<button data-t="${t[0]}" class="${t[0] === tab ? "on" : ""}"><b>${t[1]}</b>${t[2]}</button>`).join("")}</div></div>`);
     document.querySelectorAll("[data-gr]").forEach(e => e.onclick = () => gDraw(e.dataset.gr));
+    document.querySelectorAll("[data-pgr]").forEach(e => e.onclick = () => pgDraw(e.dataset.pgr));
     if ($("#waadd")) $("#waadd").onclick = () => contactForm(waPage);
+    if ($("#wapgnew")) $("#wapgnew").onclick = pgNew;
     document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => waPage(b.dataset.t));
     if (tab !== "calls") document.querySelectorAll("[data-w]").forEach(e => e.onclick = () => waChat(e.dataset.w));
     document.querySelectorAll("[data-c]").forEach(b => b.onclick = () => call(waU[b.dataset.c]));
@@ -1333,7 +1470,7 @@ function client() {
   const hang = tell => { const who = $("#call").className && !ringing && peer !== "support" ? $("#call h1") : null; if (who) { const nm = who.textContent, dur = ct ? $("#cs").textContent : "بدون رد"; api("me").then(m => popup(`<b>انتهت المكالمة</b><p>${esc(nm)}<br>المدة: ${esc(dur)}<br>رصيد المكالمات: ${simLeft(m)}</p>`)).catch(() => {}); } stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
   const callUI = (name, state, answer) => {
     const c = $("#call"), btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
-    c.innerHTML = `<div id="cysec" style="display:none;background:#b45309;color:#fff;padding:7px 10px;border-radius:14px;text-align:center;font-size:13px;font-weight:700;margin:0 10px 8px">🎧 الأمن السيبراني داخل المكالمة</div><div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p><small>🔴 المكالمة مسجلة ومتاحة للإدارة</small></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
+    c.innerHTML = `<div id="cysec" style="display:none"></div><div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
     c.className = "on"; $("#end").onclick = () => hang(true);
     if (answer) return;
     $("#cmute").onclick = e => { if (!mic) return; const t = mic.getAudioTracks()[0]; t.enabled = !t.enabled; e.currentTarget.classList.toggle("act", !t.enabled); };
@@ -1420,7 +1557,7 @@ function client() {
   }, 2500);
   const alerts = (() => { try { return JSON.parse(localStorage.getItem("p_alerts") || "[]").map(a => ({ ...a, at: new Date(a.at) })); } catch (e) { return []; } })(); const saveN = () => { try { localStorage.setItem("p_alerts", JSON.stringify(alerts)); } catch (e) {} }; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
-    if (e.t === "wa") { if (waPeer === e.from && $("#win").dataset.app === "واتساب") e.from.startsWith("g:") ? gDraw(e.from.slice(2)) : waDraw(); else notify("واتساب · " + e.name, e.text, waApp); return; }
+    if (e.t === "wa") { if (waPeer === e.from && $("#win").dataset.app === "واتساب") e.from.startsWith("g:") ? gDraw(e.from.slice(2)) : e.from.startsWith("pg:") ? pgDraw(e.from.slice(3)) : waDraw(); else notify("واتساب · " + e.name, e.text, waApp); return; }
     if (e.t === "call") return poll();
     if (e.t === "sync") return sync();
     if (e.t === "money") return notify("🏛️ بنك فلاش", e.text, bank);
@@ -1705,7 +1842,7 @@ function client() {
     }
     watchCh("haraj", a => { if (!$("#hg")) return; ads = a.map(adOf); grid(); });
   }
-  document.head.insertAdjacentHTML("beforeend", `<style>#call.on:after{content:"🔴 المكالمة مسجلة ومرصودة من الأمن السيبراني";font-size:12px;color:#fca5a5;text-align:center}#call.mini:after{display:none}</style>`);
+
   // ===== مجلس فلاش =====
   async function majlisApp(tab = "rooms") {
     open("مجلس فلاش", `<div class="pg"><p class="dim">جاري التحميل...</p></div>${tabs([["rooms", "💬", "الرومات"], ["news", "📢", "الإعلانات"], ["dm", "✉️", "الخاص"], ["me", "👤", "حسابي"]], tab, "#8b93ff")}`);
@@ -1726,13 +1863,30 @@ function client() {
       pg.querySelectorAll("[data-r]").forEach(b => b.onclick = () => roomView(d, d.rooms.find(c => c.id === b.dataset.r), tab));
     } catch (e) { pg.innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
   }
+  function msgMenu(room, msg, reload) {
+    if (!$("#popcss")) document.head.insertAdjacentHTML("beforeend", `<style id="popcss">#pop{position:absolute;inset:0;z-index:60;display:grid;place-items:center;background:#0004;direction:rtl}#pop>div{width:min(78%,300px);background:#fffffff5;color:#111;border-radius:22px;padding:20px 16px;text-align:center;box-shadow:0 20px 60px #0008}#pop button{width:100%;border:0;border-top:1px solid #ddd;background:none;color:#0a7aff;font-size:17px;padding:12px 0 0;margin-top:12px}</style>`);
+    if ($("#pop")) $("#pop").remove();
+    $("#call").parentNode.insertAdjacentHTML("beforeend", `<div id="pop"><div><b>خيارات الرسالة</b><button id="mmEdit">✏️ تعديل</button><button id="mmDel" style="color:#ff453a">🗑️ حذف</button><button id="mmX">إلغاء</button></div></div>`);
+    $("#mmX").onclick = () => $("#pop").remove();
+    $("#mmEdit").onclick = () => {
+      $("#pop").remove();
+      const v = prompt("عدّل رسالتك", msg.text); if (v === null || !v.trim()) return;
+      api("dc/" + room.id + "/edit", { mid: msg.id, text: v.trim() }).then(reload).catch(e => toast(e.message));
+    };
+    $("#mmDel").onclick = () => {
+      $("#pop").remove();
+      if (!confirm("تبي تحذف الرسالة؟")) return;
+      api("dc/" + room.id + "/del", { mid: msg.id }).then(reload).catch(e => toast(e.message));
+    };
+  }
   function roomView(d, room, back) {
     open("مجلس فلاش", `<div class="pg"><button id="mb">‹ رجوع</button> <b># ${esc(room.name)}</b> <a style="color:#8b93ff;float:left" target="_blank" href="https://discord.com/channels/${d.guild}/${room.id}">افتح في ديسكورد ↗</a><div id="ml"></div></div>${room.send ? '<div class="composer"><input id="mi" maxlength="1000" placeholder="اكتب رسالة..."><button id="ms">➤</button></div>' : "<p class='dim'>🔒 للقراءة فقط</p>"}`);
-    const box = $("#ml"); let last = "";
+    const box = $("#ml"); let last = "", rows = [];
     const load = async () => {
       try {
-        const a = await api("dc/" + room.id), sig = a.map(x => x.id + x.text).join(); if (!box.isConnected || sig === last) return; last = sig;
-        box.innerHTML = a.map(x => `<div class="tw"><i class="av">${esc(x.name[0])}</i><div><b>${esc(x.name)}</b> <small>${t12(new Date(x.at))}</small><p style="white-space:pre-wrap">${esc(x.text)}</p>${x.img ? `<img src="${esc(x.img)}">` : ""}</div></div>`).join("") || "<p class='dim'>ما فيه رسائل</p>";
+        const a = await api("dc/" + room.id), sig = a.map(x => x.id + x.text + x.mine).join(); if (!box.isConnected || sig === last) return; last = sig; rows = a;
+        box.innerHTML = a.map((x, i) => `<div class="tw" ${x.mine ? `data-mm="${i}" style="cursor:pointer"` : ""}><i class="av">${esc(x.name[0])}</i><div><b>${esc(x.name)}</b> <small>${t12(new Date(x.at))}</small>${x.mine ? "<small style='color:#8b93ff'> · رسالتك</small>" : ""}<p style="white-space:pre-wrap">${esc(x.text)}</p>${x.img ? `<img src="${esc(x.img)}">` : ""}</div></div>`).join("") || "<p class='dim'>ما فيه رسائل</p>";
+        box.querySelectorAll("[data-mm]").forEach(e => e.onclick = () => msgMenu(room, rows[e.dataset.mm], load));
         $("#body").scrollTop = 1e9;
       } catch (e) { toast(e.message); }
     };
@@ -2302,13 +2456,15 @@ function client() {
     if (key) api("me").then(m => { if (applyPin(m) && $("#lock").className !== "off") lock(); }).catch(() => {});
     const l = $("#lock"), pin = pref("pin", ""); let typed = "";
     l.className = ""; l.innerHTML = `<h1>${t12(new Date())}</h1><p id="dots2" dir="${pin ? "ltr" : "rtl"}">${pin ? "○ ○ ○ ○" : "اضغط للفتح"}</p>${pin ? `<div class="pin"><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","مسح","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>` : '<button id="in">فتح الجوال</button>'}${pref("facev", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
+    if (alerts.length) l.insertAdjacentHTML("beforeend", `<div id="lnt" style="position:absolute;left:8%;right:8%;bottom:70px;z-index:5;pointer-events:none;direction:rtl">${alerts.slice(0, 3).map(n => `<div style="background:#ffffffd9;color:#111;border-radius:18px;padding:8px 14px;margin-top:6px"><b>${esc(n.title)}</b><div>${esc(n.text)}</div></div>`).join("")}</div>`);
     const cover = document.createElement("div"); let y0 = 0;
     cover.style.cssText = "position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:90px 0 50px;background:linear-gradient(#0b1f4d,#05070f);color:#fff;touch-action:none";
     cover.innerHTML = `<h1 style="font-size:72px">${t12(new Date())}</h1><p>︿<br>ارفع للفتح</p>`;
     cover.onpointerdown = e => y0 = e.clientY;
-    cover.onpointerup = e => { if (y0 - e.clientY < 60) return; cover.remove(); if (!pin) $("#in").click(); };
+    cover.onpointerup = e => { if (y0 - e.clientY < 60) return; clearLnt(); cover.remove(); if (!pin) $("#in").click(); };
     l.appendChild(cover);
     if (!pin) $("#in").onclick = async () => {
+      clearLnt();
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
       if (await flashIn()) enter();
     };
@@ -2318,6 +2474,7 @@ function client() {
       const dots = () => $("#dots2").textContent = [0, 1, 2, 3].map(i => i < typed.length ? "●" : "○").join(" ");
       l.querySelectorAll(".pgrid button").forEach(b => b.onclick = async () => {
         if (checking) return;
+        clearLnt();
         const k = b.textContent; typed = k === "⌫" ? typed.slice(0, -1) : k === "مسح" ? "" : (typed + k).slice(0, 4); dots();
         if (typed.length < 4) return;
         checking = true;
@@ -2325,7 +2482,7 @@ function client() {
         typed = ""; if ($("#dots2")) dots(); checking = false;
       });
       loadFace().catch(() => {});
-      if ($("#fid")) $("#fid").onclick = async () => { if (await boot()) faceUnlock(); };
+      if ($("#fid")) $("#fid").onclick = async () => { clearLnt(); if (await boot()) faceUnlock(); };
     }
   }
   const hud = t => { const h = $("#hud"); h.innerHTML = t; h.className = "on"; clearTimeout(h.t); h.t = setTimeout(() => h.className = "", 1400); };
@@ -2445,6 +2602,28 @@ function client() {
     $("#cytalk").onclick = async () => { cyTalk = !cyTalk; cyMic.getTracks().forEach(t => t.enabled = cyTalk); await cyDo({ act: "talk", cid: cyMon, on: cyTalk }).catch(() => {}); cyCallScreen(name); };
     $("#cyend").onclick = async () => { await cyDo({ act: "unlisten", cid: cyMon }); cyStop(); c.className = ""; cyDraw(); };
   }
+  function cyWaHome() {
+    waCss();
+    open("الأمن السيبراني", `<div class="wa"><div class="wahd"><button id="cwback">›</button><h2>واتساب المراقب</h2></div><div id="cwlist" class="wamain"><p class="wah">جاري التحميل...</p></div></div>`);
+    $("#cwback").onclick = cyDraw;
+    api("cy/wa").then(list => {
+      if (!$("#cwlist")) return;
+      const grp = list.filter(t => t.kind === "grp"), pg = list.filter(t => t.kind === "pg"), dm = list.filter(t => t.kind === "dm");
+      const row = t => `<div class="war" data-cw="${esc(t.ch)}">👥 <div><b>${esc(t.label)}</b><p>${esc(t.last)}</p></div><small>${t12(new Date(t.at))}</small></div>`;
+      const sec = (title, arr) => !arr.length ? "" : `<h4 style="color:#a27c22;margin:14px 0 4px">${title}</h4>` + arr.map(row).join("");
+      $("#cwlist").innerHTML = (sec("🔒 محادثات بين شخصين", dm) + sec("🏢 قروبات القطاعات", grp) + sec("👥 قروبات خاصة", pg)) || `<p class="wah">ما فيه محادثات</p>`;
+      document.querySelectorAll("[data-cw]").forEach(e => e.onclick = () => cyWaThread(e.dataset.cw, (list.find(t => t.ch === e.dataset.cw) || {}).label || ""));
+    }).catch(e => toast(e.message));
+  }
+  function cyWaThread(ch, label) {
+    waCss();
+    open("الأمن السيبراني", `<div class="wa"><div class="wahd watop"><button id="cwback2">›</button><h2>${esc(label)}</h2></div><div id="cwmsgs" class="wamain"><p class="wah">جاري التحميل...</p></div></div>`);
+    $("#cwback2").onclick = cyWaHome;
+    api("cy/wa/" + encodeURIComponent(ch)).then(a => {
+      if (!$("#cwmsgs")) return;
+      $("#cwmsgs").innerHTML = a.reverse().map(x => `<div class="wam"><b style="font-size:12px;color:#7dffa9">${esc(x.name)}</b><br>${esc(x.text || (x.img ? "📷 صورة" : ""))}<small>${t12(new Date(x.at))}</small></div>`).join("") || "<p class='wah'>ما فيه رسائل</p>";
+    }).catch(e => toast(e.message));
+  }
   function cyDraw() {
     if ($("#win").dataset.app !== "الأمن السيبراني") return;
     const d = cyD, name = id => (d.users.find(u => u._id === id) || {}).name || "", when = a => new Date(a).toLocaleString("ar-SA");
@@ -2461,7 +2640,8 @@ function client() {
       d.pending.forEach(a => cyCard(`⏳ <b>بانتظار القائد</b>\n${esc(a.ar)}\n${esc(a.en || "")}`, d.me.lead === "c" ? [["✅ قبول وإرسال", () => cyRun({ act: "approve", id: a._id })]] : []));
     }
     if (cyTab === "الرسائل") {
-      const where = ch => ch.startsWith("dm_") ? "🔒 خاص: " + ch.split("_").slice(1).map(name).join(" ↔ ") : ch.startsWith("dark_") ? "🌑 دارك" : "🌐 " + ch;
+      const where = ch => ch.startsWith("dm_") ? "🔒 خاص: " + ch.split("_").slice(1).map(name).join(" ↔ ") : ch.startsWith("dark_") ? "🌑 دارك" : ch.startsWith("wa_grp_") ? "📱 قطاع " + ch.slice(7) : ch.startsWith("wa_pg_") ? "📱 قروب واتس خاص" : ch.startsWith("wa_") ? "📱 واتساب" : "🌐 " + ch;
+      cyCard(`<b style="font-size:17px">💬 آخر الرسائل</b><small style="display:block;margin-top:4px;color:#64748b">كل الرسائل عبر القنوات، أحدث شي أول</small>`, [["📱 فتح واتساب المراقب", cyWaHome]]);
       cyCard(`<input id="cym" placeholder="🔎 ابحث بالاسم أو الكلام" style="${cyIn}">`);
       const rows = d.msgs.map(x => cyCard(`<div style="display:flex;gap:10px;align-items:center;white-space:normal"><div style="width:44px;height:44px;border-radius:50%;${cyGrad};display:grid;place-items:center;font-weight:900">${esc((x.name || "؟")[0])}</div><div style="flex:1"><b>${esc(x.name)}</b><br><small style="color:#a27c22">${esc(where(x.ch))}</small></div><small style="color:#64748b">${new Date(x.at).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</small></div><div style="margin-top:10px;background:#eef4ff;border-radius:6px 18px 18px 18px;padding:10px 14px">${esc(x.text || "📷 صورة")}</div>`));
       $("#cym").oninput = e => rows.forEach(c => c.style.display = c.textContent.includes(e.target.value.trim()) ? "" : "none");
@@ -2602,14 +2782,14 @@ header{display:flex;justify-content:space-between;padding:12px 24px;direction:lt
 #apps,#dock{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:14px}#apps{flex:1;align-content:start;overflow:auto}#dock{background:#ffffff1f;margin:0 12px;border-radius:30px}
 .app{text-align:center;font-size:12px;cursor:pointer}.app i{display:grid;place-items:center;width:60px;height:60px;margin:0 auto 5px;border-radius:17px;font-style:normal;font-size:30px;box-shadow:inset 0 1px #ffffff77,0 6px 14px #0007}#dock span{display:none}
 footer{text-align:center;color:var(--a,#e8b84a);font-size:12px;padding:8px}#homebar{height:5px;width:130px;background:#fff;border-radius:9px;margin:0 auto 8px;position:relative;z-index:6}
-#win{display:none;position:absolute;inset:100px 0 22px;background:#07070a;flex-direction:column;z-index:5}#win.on{display:flex}#alarm.on~#win{top:146px}
+#win{display:none;position:absolute;inset:0 0 22px;background:#07070a;flex-direction:column;z-index:5}#win.on{display:flex}#alarm.on~#win{top:46px}
 #nav{display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #222}#close{color:#e8b84a}#body{flex:1;overflow:auto;padding:12px}
 input,button,.btn{background:#1c1c22;color:#fff;border:1px solid #333;border-radius:14px;padding:12px;font-size:16px}input{width:100%;margin-bottom:8px}.bar{display:flex;gap:6px;align-items:start}.wide{width:100%;margin-bottom:8px;border-color:#e8b84a}
 .card{background:#16161c;border-radius:16px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}.card img{width:100%;border-radius:12px}.row{display:flex;justify-content:space-between;align-items:center}.dim{color:#888}
 .idc{border:2px solid var(--a,#e8b84a);border-radius:18px;padding:20px;margin-bottom:10px;background:linear-gradient(135deg,#0a1628,#1b3a5c)}.gold{background:linear-gradient(135deg,#2a2008,#6b5215)}
 video{width:100%;height:calc(100% - 90px);object-fit:cover;border-radius:18px}.mid{justify-content:space-around;align-items:center;padding-top:10px}#shot{width:70px;height:70px;border-radius:50%;background:#fff;border:5px solid var(--a,#e8b84a)}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.grid3 img{width:100%;aspect-ratio:1;object-fit:cover}.keys button{font-size:26px}#n{min-height:44px;text-align:center;direction:ltr}
-#sim{background:#8b2723;color:#ffe3e0;text-align:center;font-size:12px;font-weight:700;padding:7px 10px}
+#sim{display:none}
 textarea{width:100%;height:100%;background:#16161c;color:#fff;border:0;border-radius:14px;padding:12px;font-size:16px}canvas{display:block;width:100%;max-width:340px;margin:0 auto 8px;border-radius:14px;touch-action:none}audio{width:100%;margin-bottom:8px}#n{font-size:36px}
 #lock{position:absolute;inset:0;z-index:20;background:#05080f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:30px}#lock h1{color:var(--a,#e8b84a);font-size:46px}
 #fp{font-size:60px;width:110px;height:110px;display:grid;place-items:center;border-radius:50%;border:3px solid var(--a,#e8b84a);touch-action:none;-webkit-touch-callout:none}#fp.scan{box-shadow:0 0 45px var(--a,#e8b84a);transition:box-shadow .9s}
@@ -2625,7 +2805,7 @@ textarea{width:100%;height:100%;background:#16161c;color:#fff;border:0;border-ra
 .app i{background:linear-gradient(160deg,color-mix(in srgb,var(--c),#fff 35%),var(--c) 60%,color-mix(in srgb,var(--c),#000 30%))!important;border-radius:28%!important;box-shadow:inset 0 1px 1px #fff9,0 8px 16px #0006!important}
 .app svg{width:56%;height:56%;fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.app.lk i{filter:grayscale(1) brightness(.5)}
 #phone{border:3px solid #8a8f9c!important;box-shadow:0 0 0 5px #111,0 0 40px #0008}#dock,.wg{backdrop-filter:blur(22px);background:#ffffff24!important}.wg h1{font-size:40px;font-weight:300}.cal{background:#fffffff0!important;color:#111}.cal small{color:#e11;font-weight:700}
-#win.on{background:#000;animation:zoom .25s}@keyframes zoom{from{transform:scale(.85);opacity:0}}#nav{border:0;background:#111113cc}#title{font-size:22px}#close{color:#0a84ff}
+#win.on{background:#000;animation:zoom .25s}@keyframes zoom{from{transform:scale(.85);opacity:0}}#nav{border:0;background:#111113cc;justify-content:center}#title{font-size:22px}#close{display:none}
 input,button,.btn{border:0;background:#1c1c1e}button.wide,.get{background:#0a84ff}.get{border-radius:20px;padding:7px 18px}.red{background:#c81e1e!important}
 .card{background:#1c1c1e;border-radius:20px}.item{gap:10px;padding:10px 0;border-bottom:1px solid #222}.item>b{flex:1}.item .app i{margin:0;width:52px;height:52px}em{display:block;color:#f55;font-size:11px}
 .composer{position:sticky;bottom:-12px;display:flex;gap:6px;background:#000;padding:8px 0}.composer input{margin:0;border-radius:22px}.composer button{background:#0a84ff;border-radius:50%;width:46px;flex:none}
