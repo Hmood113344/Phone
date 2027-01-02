@@ -16825,42 +16825,7 @@ function flGoTo(code) {
     return true;
 }
 async function flBankOpen() {
-    var ov = document.getElementById('fl-bank-wake');
-    if (!ov) {
-        ov = document.createElement('div');
-        ov.id = 'fl-bank-wake';
-        ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,22,40,0.97);display:flex;align-items:center;justify-content:center;text-align:center;color:#e2e8f0;font-family:Tahoma,Arial,sans-serif;padding:20px';
-        ov.innerHTML = '<style>@keyframes flbw{to{transform:rotate(360deg)}}</style><div><div style="width:54px;height:54px;border:5px solid #1e3a5f;border-top-color:#3b82f6;border-radius:50%;animation:flbw 1s linear infinite;margin:0 auto 18px"></div><p style="font-size:18px;margin:0">🏦 جاري تشغيل البنك...</p><small id="fl-bank-phrase" style="color:#94a3b8;display:block;margin-top:10px;font-size:15px;min-height:24px;transition:opacity .35s">ثواني ويفتح تلقائياً</small></div>';
-        document.body.appendChild(ov);
-    }
-    ov.style.display = 'flex';
-    var phraseTimer = null, ph = document.getElementById('fl-bank-phrase'), pi = 0;
-    var PH = ["⚡ جاري تشغيل الاستضافة...", "🤍 صلِّ على النبي ﷺ", "🔧 نجهّز الخوادم لك", "🌿 استغفر ربك", "🔐 نأمّن الاتصال بحسابك", "📿 سبحان الله وبحمده", "💳 نحمّل بياناتك البنكية", "☝️ لا إله إلا الله", "🚀 على وشك الانتهاء", "🤲 لا حول ولا قوة إلا بالله", "⏳ ثواني ويفتح تلقائياً", "🌙 الحمد لله"];
-    if (ph) {
-        ph.textContent = PH[0];
-        phraseTimer = setInterval(function () {
-            pi = (pi + 1) % PH.length;
-            ph.style.opacity = 0;
-            setTimeout(function () { ph.textContent = PH[pi]; ph.style.opacity = 1; }, 350);
-        }, 3500);
-    }
-    try {
-        var up = false, t0 = Date.now();
-        while (Date.now() - t0 < 150000) {
-            var s = null;
-            try { s = await api('/api/bank/status', { noLock: true }); } catch (e) {}
-            if (s && s.up) { up = true; break; }
-            await new Promise(function (res) { setTimeout(res, 2500); });
-        }
-        if (!up) throw new Error('البنك تأخر في التشغيل، جرّب بعد شوي');
-        var r = await api('/api/bank/sso', { noLock: true });
-        if (!r || !r.url) throw new Error('تعذر فتح البنك');
-        location.href = r.url;
-    } catch (e) {
-        if (phraseTimer) clearInterval(phraseTimer);
-        ov.style.display = 'none';
-        toast(e.message || 'تعذر فتح البنك');
-    }
+    toast('🏦 البنك صار تطبيق مستقل في جوال فلاش');
 }
 function flPendingGo() {
     var g = null;
@@ -18336,7 +18301,6 @@ function renderDashboard() {
                 <div><h2 style="margin-bottom:2px;">\${ME.registeredName}</h2><div style="color:var(--muted);font-size:13px;">\${ME.unit} • \${ME.rank}</div></div>
             </div>
             <div class="row" style="gap:8px;">
-                <button class="btn sm btn-checkout" onclick="flBankOpen()">🏦 بنك فلاش</button>
                 \${(ME.tg && (ME.tg.canSubmit || ME.tg.hasDecisions || ME.isHighCommand)) ? tgDashBtn() : ''}
                 \${ME.isAdmin ? '<button class="btn gray sm" onclick="renderAdmin()">لوحة الإدارة</button>' : ''}
                 \${(ME.sectorInfo && ME.sectorInfo.sector !== 'cyber' && ME.sectorInfo.sector !== 'media') ? \`<button class="btn gray sm" onclick="renderSectorPanel()">قيادة \${ME.sectorInfo.sectorLabel}</button>\` : ''}
