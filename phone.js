@@ -499,7 +499,13 @@ app.get("/api/cy/card", auth, wrap(async (q, r) => {
   r.json(c);
 }));
 app.get("/ph/card-photo", (q, r) => http.get(FLASH_IN + "/ph-photo", { headers: { cookie: q.headers.cookie || "", host: q.headers.host, "x-forwarded-proto": "https" } }, x => { r.status(x.statusCode === 200 ? 200 : 404).type(x.headers["content-type"] || "image/jpeg"); x.pipe(r); }).on("error", () => r.status(404).end()));
-const cyLive = () => [...calls].filter(([, c]) => c.answer).map(([to, c]) => ({ cid: c.cid, ids: [c.from, to], name: c.name + " ↔ " + c.toName }));
+const groups = new Map(); // المكالمات الجماعية
+const gIn = g => [...g.members].filter(([, m]) => m.joined);
+const inGroup = uid => [...groups.values()].find(g => (g.members.get(uid) || {}).joined);
+const cyLive = () => [
+  ...[...calls].filter(([, c]) => c.answer).map(([to, c]) => ({ cid: c.cid, ids: [c.from, to], name: c.name + " ↔ " + c.toName })),
+  ...[...groups.values()].filter(g => gIn(g).length > 1).map(g => ({ cid: g.cid, ids: gIn(g).map(([k]) => k), name: "👥 " + gIn(g).map(([, m]) => m.name).join(" ↔ ") })),
+];
 
 app.get("/api/cy/me", auth, wrap(async (q, r) => {
   const me = await cyRole(q);
@@ -905,6 +911,74 @@ app.post("/api/alarm", (q, r) => {
 });
 
 const calls = new Map(); // المستلم => المكالمة
+const G_MAX = 6;
+function gClean() {
+  const now = Date.now();
+  for (const [cid, g] of groups) {
+    for (const [k, m] of g.members) if (m.joined ? now - m.seen > 30000 : now - m.at > 45000) g.members.delete(k);
+    const n = gIn(g).length;
+    if (g.members.size < 2 || (!n && ![...g.members.values()].some(m => m.auto))) { groups.delete(cid); col("calls").updateOne({ _id: cid }, { $set: { end: now } }).catch(() => {}); }
+  }
+}
+const gPing = g => { for (const k of g.members.keys()) push(k, { t: "call" }); };
+app.get("/api/group", auth, (q, r) => {
+  gClean();
+  const me = q.me._id, g = inGroup(me) || [...groups.values()].find(x => x.members.has(me));
+  if (!g) return r.json({});
+  const mine = g.members.get(me); mine.seen = Date.now();
+  r.json({ cid: g.cid, joined: mine.joined, auto: mine.auto, host: g.host, from: g.name, members: [...g.members].map(([id, m]) => ({ id, name: m.name, joined: m.joined })), sigs: Object.entries(mine.sigs).map(([from, x]) => ({ from, ...x })) });
+});
+app.post("/api/group", auth, wrap(async (q, r) => {
+  gClean();
+  const b = q.body, me = q.me._id, now = Date.now(), no = e => r.status(409).json({ error: e });
+  let g = groups.get(String(b.cid));
+  const mine = g && g.members.get(me);
+  if (b.act === "leave") {
+    if (mine) { g.members.delete(me); gPing(g); push(me, { t: "call" }); gClean(); }
+    return r.json({ ok: 1 });
+  }
+  if (b.act === "sig") {
+    const to = g && g.members.get(String(b.to));
+    if (!mine || !mine.joined || !to || !to.joined) return no("المكالمة انتهت");
+    to.sigs[me] = { n: crypto.randomUUID(), sdp: b.sdp }; push(String(b.to), { t: "call" });
+    return r.json({ ok: 1 });
+  }
+  if (q.me.frozen > now) return r.status(403).json({ error: "حسابك مجمد من الأمن السيبراني: " + q.me.frozenWhy });
+  if (b.act === "join") {
+    if (!mine) return no("المكالمة انتهت");
+    mine.joined = true; mine.auto = false; mine.seen = now; gPing(g);
+    await col("calls").updateOne({ _id: g.cid }, { $set: { answered: true } });
+    return r.json({ cid: g.cid, others: gIn(g).map(([k]) => k).filter(k => k !== me) });
+  }
+  if (b.act !== "start" && b.act !== "add") return no("طلب غير معروف");
+  if (!(q.me.sim > now)) return r.status(402).json({ error: "ما عندك رصيد، اشترك من تطبيق شريحة MOI" });
+  // الطرف اللي معك بمكالمة شغالة ينتقل معك بدون ما يرن عليه
+  let old = null;
+  if (b.act === "start") {
+    if (inGroup(me)) return no("أنت بمكالمة جماعية");
+    old = [...calls].find(([to, c]) => c.answer && (to === me || c.from === me));
+    g = { cid: crypto.randomUUID(), host: me, name: q.me.name, members: new Map([[me, { name: q.me.name, joined: false, auto: true, at: now, seen: now, sigs: {} }]]) };
+  } else if (!mine || !mine.joined) return no("المكالمة انتهت");
+  const partner = old ? (old[0] === me ? old[1].from : old[0]) : null;
+  const ids = [...new Set([partner, ...(Array.isArray(b.ids) ? b.ids.map(String) : [])].filter(x => x && x !== me))];
+  const added = [];
+  for (const id of ids) {
+    if (g.members.size >= G_MAX) break;
+    if (g.members.has(id) || inGroup(id)) continue;
+    if (id !== partner && [...calls].some(([to, c]) => c.answer && (to === id || c.from === id))) continue;
+    const u = await col("users").findOne({ _id: id, banned: { $ne: true } }); if (!u) continue;
+    g.members.set(id, { name: u.name, joined: false, auto: id === partner, at: now, seen: now, sigs: {} }); added.push(u);
+  }
+  if (!added.length) return no("ما قدرنا نضيف أحد (مشغولين أو المكالمة ممتلئة)");
+  if (b.act === "start") {
+    if (old) calls.delete(old[0]);
+    groups.set(g.cid, g);
+    await col("calls").insertOne({ _id: g.cid, by: me, from: q.me.name, to: "👥 " + added.map(u => u.name).join("، "), at: now });
+  }
+  cyFlag(q.me.name, "مكالمة", "مكالمة جماعية مع " + added.map(u => u.name).join("، "));
+  for (const u of added) if (u._id !== partner) realPush(u._id, "📞 مكالمة جماعية", q.me.name).catch(() => {});
+  gPing(g); r.json({ cid: g.cid });
+}));
 app.post("/api/call", auth, wrap(async (q, r) => {
   const { to, offer, answer, end } = q.body, me = q.me._id;
   if (offer && (to === "support")) {
@@ -919,6 +993,7 @@ app.post("/api/call", auth, wrap(async (q, r) => {
   }
   if (offer) {
     const u = await col("users").findOne({ _id: String(to) }); if (!u) return r.status(404).json({ error: "ما لقيناه" });
+    if (inGroup(u._id)) return r.status(409).json({ error: "الخط مشغول" });
     const old = calls.get(u._id); if (old && old.from !== me && Date.now() - old.at < 45000) return r.status(409).json({ error: "الخط مشغول" });
     if (!(q.me.sim > Date.now())) return r.status(402).json({ error: "ما عندك رصيد، اشترك من تطبيق شريحة MOI" });
     const cid = crypto.randomUUID();
@@ -1483,6 +1558,7 @@ function client() {
     nav();
   }
   let busy = false, cid = "", tape = null, vol = 0.5, pc = null, mic = null, ringing = false, peer = "";
+  let cgId = null, cgInv = null, cgPeers = {}, cgSeen = new Set(), camS = null, vtx = null;
   const beep = (f, len) => { if (!ac || pref("mute", "0") === "1") return; const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.value = vol * .5; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + len); };
   const incoming = c => {
     const old = $("#inc"); if (old) old.remove();
@@ -1490,22 +1566,149 @@ function client() {
     if ($("#cover")) $("#inc").classList.add("mid");
     $("#ino").onclick = () => hang(true);
   };
-  const hang = tell => { const who = $("#call").className && !ringing && peer !== "support" ? $("#call h1") : null; if (who) { const nm = who.textContent, dur = ct ? $("#cs").textContent : "بدون رد"; api("me").then(m => popup(`<b>انتهت المكالمة</b><p>${esc(nm)}<br>المدة: ${esc(dur)}<br>رصيد المكالمات: ${simLeft(m)}</p>`)).catch(() => {}); } stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
+  const hang = (tell, quiet) => { if (camS) camS.getTracks().forEach(t => t.stop()); camS = vtx = null; const who = !quiet && $("#call").className && !ringing && peer !== "support" ? $("#call h1") : null; if (who) { const nm = who.textContent, dur = ct ? $("#cs").textContent : "بدون رد"; api("me").then(m => popup(`<b>انتهت المكالمة</b><p>${esc(nm)}<br>المدة: ${esc(dur)}<br>رصيد المكالمات: ${simLeft(m)}</p>`)).catch(() => {}); } stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
   const callUI = (name, state, answer) => {
     const c = $("#call"), btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
-    c.innerHTML = `<div id="cysec" style="display:none"></div><div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p></div><p id="digits"></p><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
+    c.innerHTML = `<div id="cysec" style="display:none"></div><div class="chead"><i class="av big">${esc(name[0])}</i><h1>${esc(name)}</h1><p id="cs">${state}</p></div><p id="digits"></p><video id="vid" autoplay playsinline muted></video><video id="selfv" autoplay playsinline muted></video><audio id="au" autoplay playsinline></audio>${answer ? "" : `<div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cpad", "⌨️", "لوحة الأرقام")}${btn("cmsg", "💬", "رسالة")}${peer !== "support" ? btn("cvid", "📹", "فيديو") + btn("cadd", "➕", "إضافة") : ""}</div>`}<div class="cend">${btn("end", answer ? "✕" : "📞", answer ? "رفض" : "إنهاء", "red")}${answer ? btn("yes", "✓", "قبول", "green") : ""}</div>`;
     c.className = "on"; $("#end").onclick = () => hang(true);
     if (answer) return;
     $("#cmute").onclick = e => { if (!mic) return; const t = mic.getAudioTracks()[0]; t.enabled = !t.enabled; e.currentTarget.classList.toggle("act", !t.enabled); };
     $("#cpad").onclick = () => { const d = $("#digits"); if (d.firstChild) return d.innerHTML = ""; d.innerHTML = "123456789*0#".split("").map(k => `<button>${k}</button>`).join(""); d.querySelectorAll("button").forEach((b, i) => b.onclick = () => beep(600 + i * 40, .12)); };
-    $("#cmsg").onclick = () => { $("#call").classList.add("mini"); feed(name, dm(peer), true); };
+    $("#cmsg").onclick = () => { $("#call").classList.add("isle"); feed(name, dm(peer), true); };
+    if (peer !== "support") {
+      $("#cvid").onclick = toggleCam;
+      $("#cadd").onclick = () => { if (!ct) return toast("انتظر لين يرد"); pickPeople([peer], async ids => { try { await api("group", { act: "start", ids }); poll(); } catch (e) { toast(e.message); } }); };
+    }
     c.onclick = e => { if (c.classList.contains("mini") && e.target.tagName !== "BUTTON") c.classList.remove("mini"); };
+  };
+  async function toggleCam(e) {
+    const b = e.currentTarget;
+    if (!vtx || !ct) return toast("انتظر لين يتصل");
+    if (camS) { camS.getTracks().forEach(t => t.stop()); camS = null; await vtx.sender.replaceTrack(null); $("#selfv").srcObject = null; b.classList.remove("act"); $("#call").classList.remove("selfcam"); return; }
+    try {
+      camS = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 480 } } });
+      await vtx.sender.replaceTrack(camS.getVideoTracks()[0]);
+      $("#selfv").srcObject = camS; b.classList.add("act"); $("#call").classList.add("selfcam");
+    } catch (x) { toast("الكاميرا مقفلة: اسمح لها من إعدادات المتصفح"); }
+  }
+  function pickPeople(skip, done) {
+    api("contacts").then(list => {
+      const old = $("#pick"); if (old) old.remove();
+      const el = document.createElement("div"); el.id = "pick";
+      el.innerHTML = `<div><b>إضافة للمكالمة</b><section>${list.filter(u => !skip.includes(u._id)).map(u => `<label><input type="checkbox" value="${esc(u._id)}"><span>${esc(u.name)}</span></label>`).join("") || "<p>ما عندك جهات اتصال</p>"}</section><button id="pkok">اتصال</button><button id="pkx">إلغاء</button></div>`;
+      $("#phone").appendChild(el);
+      $("#pkx").onclick = () => el.remove();
+      $("#pkok").onclick = () => { const ids = [...el.querySelectorAll("input:checked")].map(i => i.value); if (!ids.length) return toast("اختر شخص"); el.remove(); done(ids); };
+    }).catch(e => toast(e.message));
+  }
+  // ===== المكالمة الجماعية =====
+  function cgScreen() {
+    const c = $("#call"), btn = (id, ic, label, cls) => `<span><button id="${id}" class="${cls || ""}">${ic}</button><small>${label}</small></span>`;
+    c.innerHTML = `<div id="cysec" style="display:none"></div><div class="chead"><i class="av big">👥</i><h1>مكالمة جماعية</h1><p id="cs">جاري التوصيل...</p></div><div id="gl"></div><div class="cgrid">${btn("cmute", "🎙️", "كتم")}${btn("cadd", "➕", "إضافة")}</div><div class="cend">${btn("end", "📞", "خروج", "red")}</div>`;
+    c.className = "on";
+    $("#end").onclick = () => { api("group", { act: "leave", cid: cgId }).catch(() => {}); cgStop(); };
+    $("#cmute").onclick = e => { if (!mic) return; const t = mic.getAudioTracks()[0]; t.enabled = !t.enabled; e.currentTarget.classList.toggle("act", !t.enabled); };
+    $("#cadd").onclick = () => pickPeople(Object.keys(cgPeers), ids => api("group", { act: "add", cid: cgId, ids }).catch(e => toast(e.message)));
+  }
+  function cgStop() {
+    if (!cgId) return;
+    clearInterval(ct); ct = null;
+    if (tape && tape.state !== "inactive") tape.stop(); tape = null;
+    Object.values(cgPeers).forEach(x => { x.p.close(); x.a.srcObject = null; });
+    if (mic) mic.getTracks().forEach(t => t.stop());
+    mic = null; cgPeers = {}; cgSeen = new Set(); cgId = null; $("#call").className = "";
+  }
+  // صاحب المكالمة يسجلها (نفس المكالمة العادية) عشان الأمن السيبراني
+  let cgMix = null;
+  function cgRec(stream) {
+    try {
+      if (!tape) {
+        ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); cgMix = ac.createMediaStreamDestination(); ac.createMediaStreamSource(mic).connect(cgMix);
+        const parts = [], id = cgId, t = tape = new MediaRecorder(cgMix.stream, { audioBitsPerSecond: 16000 });
+        t.ondataavailable = x => parts.push(x.data);
+        t.onstop = () => { const f = new FileReader(); f.onload = () => api("rec", { id, data: "data:" + ((t.mimeType || "audio/mp4").split(";")[0]) + ";base64," + f.result.slice(f.result.indexOf("base64,") + 7) }).catch(() => {}); f.readAsDataURL(new Blob(parts, { type: t.mimeType })); };
+        t.start(1000); setTimeout(() => t.state !== "inactive" && t.stop(), 300000);
+      }
+      ac.createMediaStreamSource(stream).connect(cgMix);
+    } catch (e) {}
+  }
+  function cgPeer(uid, host) {
+    if (cgPeers[uid]) cgPeers[uid].p.close();
+    const p = new RTCPeerConnection({ iceServers: window.ICE }), a = new Audio(); cgPeers[uid] = { p, a };
+    mic.getAudioTracks().forEach(t => p.addTrack(t, mic));
+    p.ontrack = e => { a.srcObject = e.streams[0]; a.play().catch(() => {}); if (host) cgRec(e.streams[0]); };
+    p.onconnectionstatechange = () => { if (p.connectionState === "connected" && !ct && cgId) { const at = Date.now(); ct = setInterval(() => { const n = (Date.now() - at) / 1000 | 0; if ($("#cs")) $("#cs").textContent = String(n / 60 | 0).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0"); }, 500); } };
+    return p;
+  }
+  let cgBusy = false;
+  async function cgJoin(g) {
+    if (cgBusy) return;
+    cgBusy = true;
+    try { await cgEnter(g); } finally { cgBusy = false; }
+  }
+  async function cgEnter(g) {
+    if (!(await getMic())) { api("group", { act: "leave", cid: g.cid }).catch(() => {}); return; }
+    try {
+      const j = await api("group", { act: "join", cid: g.cid });
+      cgId = g.cid; cgScreen();
+      for (const uid of j.others) {
+        const p = cgPeer(uid, g.host === me._id);
+        await api("group", { act: "sig", cid: cgId, to: uid, sdp: await ready2(p, await p.createOffer()) });
+      }
+    } catch (e) { toast(e.message); if (cgId) cgStop(); else if (mic) { mic.getTracks().forEach(t => t.stop()); mic = null; } }
+  }
+  const ready2 = async (p, d) => { await p.setLocalDescription(d); await new Promise(ok => { if (p.iceGatheringState === "complete") return ok(); p.onicegatheringstatechange = () => p.iceGatheringState === "complete" && ok(); setTimeout(ok, 2500); }); return p.localDescription; };
+  // يرجع true إذا المكالمة الجماعية هي الشغالة
+  async function cgPoll() {
+    if (cgBusy) return true;
+    const g = await api("group");
+    if (cgInv && (!g.cid || g.cid !== cgInv || g.joined)) { cgInv = null; const i = $("#inc"); if (i) i.remove(); }
+    if (cgId && (g.cid !== cgId || !g.joined)) { cgStop(); toast("انتهت المكالمة الجماعية"); }
+    if (!g.cid) return false;
+    if (g.auto && !cgId) { if (pc) hang(false, true); await cgJoin(g); return true; }
+    if (!g.joined) {
+      if (cgInv !== g.cid && !pc && !ringing && !ivr && pref("air", "0") !== "1" && await dndOk(g.host)) {
+        cgInv = g.cid; wake(); incoming({ name: g.from });
+        $("#inc small").textContent = "مكالمة جماعية";
+        $("#ino").onclick = () => { api("group", { act: "leave", cid: g.cid }).catch(() => {}); $("#inc").remove(); };
+        $("#iyes").onclick = async () => { $("#inc").remove(); await cgJoin(g); };
+      }
+      if (cgInv && $("#inc")) beep(880, .6);
+      return false;
+    }
+    if (!cgId) { api("group", { act: "leave", cid: g.cid }).catch(() => {}); return false; } // بقايا من قبل التحديث
+    const ids = g.members.filter(m => m.joined).map(m => m.id);
+    for (const uid of Object.keys(cgPeers)) if (!ids.includes(uid)) { cgPeers[uid].p.close(); delete cgPeers[uid]; }
+    for (const x of g.sigs) {
+      if (cgSeen.has(x.n)) continue; cgSeen.add(x.n);
+      if (x.sdp.type === "offer") {
+        const p = cgPeer(x.from, g.host === me._id); await p.setRemoteDescription(x.sdp);
+        await api("group", { act: "sig", cid: cgId, to: x.from, sdp: await ready2(p, await p.createAnswer()) });
+      } else if (cgPeers[x.from] && !cgPeers[x.from].p.remoteDescription) await cgPeers[x.from].p.setRemoteDescription(x.sdp);
+    }
+    if ($("#gl")) $("#gl").innerHTML = g.members.map(m => `<span class="${m.joined ? "in" : ""}">${esc(m.id === me._id ? "أنت" : m.name)}${m.joined ? "" : " • يرن"}</span>`).join("");
+    return true;
+  }
+  // ===== عدم الإزعاج: يمر المفضلين بس =====
+  let favs = null, favAt = 0;
+  const dndOk = async uid => {
+    if (pref("dnd", "0") !== "1") return true;
+    if (!favs || Date.now() - favAt > 30000) { favs = (await api("contacts").catch(() => [])).filter(u => u.fav).map(u => u._id); favAt = Date.now(); }
+    return favs.includes(uid);
   };
   async function makePeer() {
     pc = new RTCPeerConnection({ iceServers: window.ICE, bundlePolicy: "max-bundle", iceCandidatePoolSize: 2 });
     pc.onconnectionstatechange = () => { if (!pc) return; if (pc.connectionState === "connected" && !ct) { const at = Date.now(); ct = setInterval(() => { const n = (Date.now() - at) / 1000 | 0; if ($("#cs")) $("#cs").textContent = String(n / 60 | 0).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0"); }, 500); } if (pc.connectionState === "failed") { toast("الشبكة منعت الاتصال (تحتاج TURN)"); hang(true); } };
     mic.getTracks().forEach(t => pc.addTrack(t, mic));
-    pc.ontrack = e => { $("#au").srcObject = e.streams[0]; $("#au").play().catch(() => {});
+    pc.ontrack = e => {
+      if (e.track.kind === "video") {
+        const v = $("#vid"), t = e.track; if (!v) return;
+        v.srcObject = new MediaStream([t]);
+        t.onunmute = () => { $("#call").classList.add("cam"); v.play().catch(() => {}); };
+        t.onmute = () => $("#call").classList.remove("cam");
+        return;
+      }
+      $("#au").srcObject = e.streams[0]; $("#au").play().catch(() => {});
       if (!cid || tape) return;
       try {
         ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); const d = ac.createMediaStreamDestination(), parts = [], id = cid; [mic, e.streams[0]].forEach(m => ac.createMediaStreamSource(m).connect(d));
@@ -1520,12 +1723,12 @@ function client() {
   const getMic = async () => { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {} try { try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch (e) {} mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); return true; } catch (e) { toast("المايك مقفل: من إعدادات Safari اسمح للمايك لهذا الموقع"); return false; } };
   async function call(u) {
     if (pref("air", "0") === "1") return toast("✈️ وضع الطيران شغال");
-    if (pc || busy || ringing) return;
+    if (pc || busy || ringing || cgId) return;
     if (u._id !== "support" && !(me.sim > Date.now())) return toast("ما عندك رصيد، اشترك من شريحة MOI");
     busy = true; cid = "";
     if (await getMic()) {
       peer = u._id; callUI(u.name, "جاري الاتصال...");
-      try { await makePeer(); const offer = await ready(await pc.createOffer()); cid = (await api("call", { to: peer, offer })).id; } catch (e) { hang(); toast(e.message || "ما قدرنا نبدأ المكالمة"); }
+      try { await makePeer(); vtx = pc.addTransceiver("video", { direction: "sendrecv" }); const offer = await ready(await pc.createOffer()); cid = (await api("call", { to: peer, offer })).id; } catch (e) { hang(); toast(e.message || "ما قدرنا نبدأ المكالمة"); }
     }
     busy = false;
   }
@@ -1620,8 +1823,9 @@ function client() {
   const poll = async () => {
     if (!me || polling) return; polling = true;
     try {
+      if (await cgPoll()) { polling = false; return; }
       const was = busy, c = await api("call");
-      if (c.in && !c.in.answer && !pc && !ringing && !ivr && pref("air", "0") !== "1") { wake(); ringing = true; peer = c.in.from; const offer = c.in.offer; incoming(c.in); $("#adm").className = ""; $("#iyes").onclick = async () => { $("#inc").remove(); try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } ringing = false; callUI(c.in.name, "جاري التوصيل..."); await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); } catch (e) { hang(true); } busy = false; }; }
+      if (c.in && !c.in.answer && !pc && !ringing && !ivr && !cgInv && pref("air", "0") !== "1" && (c.in.support || await dndOk(c.in.from))) { wake(); ringing = true; peer = c.in.from; const offer = c.in.offer; incoming(c.in); $("#adm").className = ""; $("#iyes").onclick = async () => { $("#inc").remove(); try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } ringing = false; callUI(c.in.name, "جاري التوصيل..."); await makePeer(); await pc.setRemoteDescription(offer); vtx = pc.getTransceivers().find(t => t.receiver.track.kind === "video") || null; if (vtx) vtx.direction = "sendrecv"; await api("call", { answer: await ready(await pc.createAnswer()) }); } catch (e) { hang(true); } busy = false; }; }
       else if (c.out && c.out.answer && pc && !pc.remoteDescription) { stopHold(); await pc.setRemoteDescription(c.out.answer); $("#cs").textContent = "جاري التوصيل..."; }
       else if (ivr && pc && cid && !was && !busy && !c.out) { pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; cid = ""; say("ما أحد رد للحين"); }
       else if (!ivr && (pc || ringing) && !was && !busy && !c.in && !c.out) hang();
@@ -1632,7 +1836,7 @@ function client() {
   setInterval(poll, 2000);
   // إعادة وصل الصوت إذا علق (مثل روم المحكمة)
   let badAt = 0, reDone = 0, reBusy = false;
-  ["touchend", "click"].forEach(ev => document.addEventListener(ev, () => { const a = $("#au"); if (pc && a.srcObject && a.paused) a.play().catch(() => {}); Object.values(cyPeers).forEach(x => { if (x.a.srcObject && x.a.paused) x.a.play().catch(() => {}); }); if (cyLeg && cyLeg.a.srcObject && cyLeg.a.paused) cyLeg.a.play().catch(() => {}); }, true));
+  ["touchend", "click"].forEach(ev => document.addEventListener(ev, () => { const a = $("#au"); if (pc && a.srcObject && a.paused) a.play().catch(() => {}); Object.values(cyPeers).forEach(x => { if (x.a.srcObject && x.a.paused) x.a.play().catch(() => {}); }); Object.values(cgPeers).forEach(x => { if (x.a.srcObject && x.a.paused) x.a.play().catch(() => {}); }); if (cyLeg && cyLeg.a.srcObject && cyLeg.a.paused) cyLeg.a.play().catch(() => {}); }, true));
   setInterval(async () => {
     if (!pc || !pc.remoteDescription || ivr || reBusy) { badAt = 0; return; }
     reBusy = true;
@@ -1665,7 +1869,7 @@ function client() {
   };
   // إذا الجوال طافي يشتغل على شاشة القفل
   const wake = () => { if (!$("#off").className) return; $("#off").className = ""; lock(); };
-  const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); if ($("#off").className || $("#lock").className !== "off") { lockNotes.unshift({ title, text, at: new Date() }); lockNotes.splice(4); wake(); if (navigator.vibrate) navigator.vibrate(200); if ($("#cover")) { beep(1000, .2); return paintLnt(); } } const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
+  const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); if (pref("dnd", "0") === "1" && !/الأمن|🚨/.test(title)) return; if ($("#off").className || $("#lock").className !== "off") { lockNotes.unshift({ title, text, at: new Date() }); lockNotes.splice(4); wake(); if (navigator.vibrate) navigator.vibrate(200); if ($("#cover")) { beep(1000, .2); return paintLnt(); } } const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
     if (e.t === "wa") { if (waPeer === e.from && $("#win").dataset.app === "واتساب") e.from.startsWith("g:") ? gDraw(e.from.slice(2)) : e.from.startsWith("pg:") ? pgDraw(e.from.slice(3)) : waDraw(); else notify("واتساب · " + e.name, e.text, waApp); return; }
     if (e.t === "call") { phRefresh().catch(() => {}); return poll(); }
@@ -1693,10 +1897,11 @@ function client() {
   function control() {
     const muted = pref("mute", "0") === "1";
     const tile = (id, ic, t, on) => `<button id="${id}" class="${on ? "on" : ""}"><i>${ic}</i>${t}</button>`;
-    pane.innerHTML = `<h2>لوحة التحكم</h2><div class="cc">${tile("cm", muted ? "🔕" : "🔔", muted ? "صامت" : "الصوت شغال", muted)}${tile("cl", "🔒", "قفل")}${tile("cp", player.paused ? "▶️" : "⏸️", "الأصوات", !player.paused)}${tile("cc1", "📷", "الكاميرا")}${tile("cc2", "🧮", "الحاسبة")}${tile("cc3", "⚙️", "الإعدادات")}</div><label>☀️ السطوع<input type="range" id="br" min="35" max="100" value="${pref("bri", "100")}"></label><label>🔊 الصوت<input type="range" id="vl" min="0" max="100" value="${vol * 100}"></label><button id="px">إغلاق</button>`;
+    pane.innerHTML = `<h2>لوحة التحكم</h2><div class="cc">${tile("cm", muted ? "🔕" : "🔔", muted ? "صامت" : "الصوت شغال", muted)}${tile("cl", "🔒", "قفل")}${tile("cp", player.paused ? "▶️" : "⏸️", "الأصوات", !player.paused)}${tile("cc1", "📷", "الكاميرا")}${tile("cc2", "🧮", "الحاسبة")}${tile("cc3", "⚙️", "الإعدادات")}${tile("cdnd", "🌙", "عدم الإزعاج", pref("dnd", "0") === "1")}</div><label>☀️ السطوع<input type="range" id="br" min="35" max="100" value="${pref("bri", "100")}"></label><label>🔊 الصوت<input type="range" id="vl" min="0" max="100" value="${vol * 100}"></label><button id="px">إغلاق</button>`;
     pane.className = "on";
     $("#cm").onclick = () => { localStorage.setItem("p_mute", muted ? "0" : "1"); player.muted = !muted; control(); };
     $("#cl").onclick = () => { hide(); close(); lock(); };
+    $("#cdnd").onclick = () => { const on = pref("dnd", "0") !== "1"; localStorage.setItem("p_dnd", on ? "1" : "0"); favs = null; toast(on ? "🌙 ما يوصلك إلا المفضلين والأمن" : "انلغى عدم الإزعاج"); control(); };
     $("#cp").onclick = async () => { if (player.paused) { if (now === -1) { songs = await api("songs"); playSong(0); } else await player.play(); } else player.pause(); control(); };
     $("#cc1").onclick = () => { hide(); camera(); }; $("#cc2").onclick = () => { hide(); calc(); }; $("#cc3").onclick = () => { hide(); settings(); };
     $("#br").oninput = e => { localStorage.setItem("p_bri", e.target.value); dim(); };
@@ -1836,7 +2041,7 @@ function client() {
   const run = async a => {
     if (a[0] in loading) return toast("جاري التحميل...");
     if (cfg.locked.includes(a[0])) return toast("🔒 " + a[0] + " مقفل من الإدارة");
-    if (await unlocked(a[0])) Promise.resolve(a[3]()).catch(() => {});
+    if (await unlocked(a[0])) { save("rec", [a[0], ...jp("rec", "[]").filter(x => x !== a[0])].slice(0, 8)); Promise.resolve(a[3]()).catch(() => {}); }
   };
   function appMenu(a) {
     const n = a[0], extra = EXTRA.includes(a), locked = jp("al", "[]").includes(n);
@@ -2690,7 +2895,85 @@ function client() {
       else $("#upd").className = "";
     } catch (e) { if (++fails >= 2) $("#upd").className = "on"; }
   }, 6000);
-  $("#close").onclick = close; $("#homebar").onclick = close;
+  $("#close").onclick = close;
+  {
+    const bar = $("#homebar"), win = $("#win"), call = $("#call");
+    let y0 = null, dy = 0, hold = 0, held = false, top = win;
+    // المكالمة مفتوحة على كامل الشاشة (مو رنين ولا بالجزيرة)
+    const bigCall = () => call.classList.contains("on") && !call.classList.contains("isle") && !call.classList.contains("ring");
+    const reset = () => { clearTimeout(hold); top.style.transition = top.style.transform = top.style.borderRadius = bar.style.transform = ""; y0 = null; dy = 0; };
+
+    // مبدّل التطبيقات
+    const closeSw = () => { const el = $("#sw"); if (el) el.remove(); };
+    const switcher = () => {
+      closeSw();
+      if (bigCall()) call.classList.add("isle");
+      const all = [...BASE, ...DOCK, ...EXTRA.filter(a => got().includes(a[0]))];
+      const list = jp("rec", "[]").map(n => all.find(a => a[0] === n)).filter(Boolean);
+      const el = document.createElement("div"); el.id = "sw";
+      el.innerHTML = list.length ? `<div class="swrow">${list.map((a, i) => `<div class="swc" data-i="${i}"><b>${icon(a)}<span>${esc(label(a[0]))}</span></b><div style="--c:${a[2]}">${icon(a)}</div></div>`).join("")}</div><small>اسحب البطاقة لفوق عشان تقفلها</small>` : "<small>ما فيه تطبيقات مفتوحة</small>";
+      $("#phone").appendChild(el);
+      el.onclick = e => { if (e.target === el || e.target.classList.contains("swrow")) { closeSw(); close(); } };
+      el.querySelectorAll(".swc").forEach(c => {
+        const a = list[+c.dataset.i];
+        let sy = null, up = 0, moved = false;
+        c.onpointerdown = e => { sy = e.clientY; up = 0; moved = false; };
+        c.onpointermove = e => { if (sy === null) return; up = Math.max(0, sy - e.clientY); if (up > 10) { moved = true; c.setPointerCapture(e.pointerId); c.style.transform = `translateY(${-up}px)`; } };
+        c.onpointerup = () => {
+          if (sy === null) return; sy = null;
+          if (up > 90) { save("rec", jp("rec", "[]").filter(n => n !== a[0])); if ($("#win").dataset.app === a[0]) close(); return switcher(); }
+          c.style.transform = "";
+          if (!moved) { closeSw(); close(); launch(a); }
+        };
+        c.onpointercancel = () => { sy = null; c.style.transform = ""; };
+      });
+    };
+
+    bar.onpointerdown = e => { y0 = e.clientY; dy = 0; held = false; bar.setPointerCapture(e.pointerId); top = bigCall() ? call : win; top.style.transition = "none"; };
+    bar.onpointermove = e => {
+      if (y0 === null) return;
+      dy = Math.max(0, y0 - e.clientY);
+      bar.style.transform = `translateY(${-Math.min(dy, 14)}px)`;
+      if (top.classList.contains("on")) { const k = Math.min(1, dy / 300); top.style.transform = `translateY(${-dy * .35}px) scale(${1 - k * .4})`; top.style.borderRadius = Math.min(38, dy / 3) + "px"; }
+      // اسحب ووقّف = مبدّل التطبيقات
+      clearTimeout(hold);
+      if (dy > 60 && !held) hold = setTimeout(() => { held = true; if (navigator.vibrate) navigator.vibrate(30); reset(); switcher(); }, 350);
+    };
+    bar.onpointerup = () => {
+      if (y0 === null) return;
+      const go = dy > 55; reset();
+      if (!go || held) return;
+      if ($("#sw")) return closeSw();
+      if (bigCall()) call.classList.add("isle");
+      if (win.classList.contains("on")) close(); else if (sel) editMode(false);
+      $("#apps").scrollTo({ left: 0, behavior: "smooth" });
+    };
+    bar.onpointercancel = reset;
+  }
+  // ===== الجزيرة الديناميكية =====
+  {
+    const isle = document.createElement("div"); isle.id = "isle";
+    $("#phone").appendChild(isle);
+    let kind = "";
+    const paint = () => {
+      const call = $("#call"), inCall = call.classList.contains("on") && call.classList.contains("isle");
+      const dl = Object.keys(loading)[0];
+      const k = inCall ? "call" : dl ? "dl" : !player.paused ? "music" : "";
+      if (k !== kind) {
+        kind = k; isle.className = k;
+        isle.innerHTML = !k ? "" : `<i>${k === "call" ? "📞" : k === "dl" ? "⬇️" : "🎵"}</i><b></b><span></span>${k === "call" ? '<button id="isend">✕</button>' : k === "music" ? '<button id="isend">⏸</button>' : ""}`;
+        const x = $("#isend");
+        if (x) x.onclick = e => { e.stopPropagation(); k === "call" ? $("#end, #cyend")?.click() : player.pause(); };
+      }
+      if (!k) return;
+      const name = k === "call" ? $("#call h1")?.textContent : k === "dl" ? label(dl) : now === -2 ? "سورة البقرة" : songs[now]?.name;
+      const info = k === "call" ? $("#cs")?.textContent : k === "dl" ? loading[dl] + "%" : "";
+      isle.querySelector("b").textContent = name || "";
+      isle.querySelector("span").textContent = info || "";
+    };
+    isle.onclick = () => { if (kind === "call") { $("#call").classList.remove("isle"); const s = $("#sw"); if (s) s.remove(); } else if (kind === "music") music(); paint(); };
+    setInterval(paint, 300);
+  }
   setInterval(() => $("#clock").textContent = t12(new Date()), 1000);
   setInterval(async () => {
     try {
@@ -2956,7 +3239,7 @@ function client() {
   function cyStop() { Object.values(cyPeers).forEach(x => { x.p.close(); x.a.srcObject = null; }); cyPeers = {}; if (cyMic) cyMic.getTracks().forEach(t => t.stop()); cyMic = cyMon = null; cyTalk = false; }
   function cyDrop() { if (cyLeg) { cyLeg.p.close(); cyLeg.a.srcObject = null; cyLeg = null; } }
   setInterval(async () => {
-    if (!me || cyBusy || (!pc && !cyMon)) return pc ? null : cyDrop();
+    if (!me || cyBusy || (!pc && !cgId && !cyMon)) return pc || cgId ? null : cyDrop();
     cyBusy = true;
     try {
       const s = await api("cy/sig");
@@ -3053,7 +3336,7 @@ input,button,.btn{border:0;background:#1c1c1e}button.wide,.get{background:#0a84f
 .hero{background:linear-gradient(135deg,#e11d48,#7f1d1d);padding:24px;border-radius:22px;font-size:22px;font-weight:800;margin-bottom:12px}.menu{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}.menu button{border-radius:20px}.menu span{display:block;font-size:42px}.menu small{display:block;color:#f87171}
 #win[data-app="ستور فلاش"] #body:before{content:"⚡ مختارات فلاش لليوم";display:block;background:linear-gradient(135deg,#0a84ff,#7c3aed);border-radius:22px;padding:34px 18px;font-size:22px;font-weight:800;margin-bottom:10px}
 #modal.flash{background:#fff!important;color:#111;backdrop-filter:none}.scan p{margin:14px 0;font-weight:700}.sheet{width:100%;text-align:center;background:#111a2e;border-radius:26px;padding:20px;max-height:100%;overflow:auto}.sheet p{margin-bottom:12px}.warn{color:#fbbf24;font-size:13px}.face{width:90px;height:90px;border-radius:50%;object-fit:cover}
-#boss{position:fixed;right:12px;bottom:12px;width:46px;height:46px;border-radius:50%;padding:0;font-size:22px;background:#1c1c1e;border:1px solid var(--a,#e8b84a);display:none;z-index:50}@media(max-width:500px){body{align-items:flex-start}#phone{height:calc(100% - 60px)}}
+#boss{position:fixed;right:12px;bottom:12px;width:46px;height:46px;border-radius:50%;padding:0;font-size:22px;background:#1c1c1e;border:1px solid var(--a,#e8b84a);display:none;z-index:50}@media(max-width:500px){body{align-items:flex-start}#phone{height:calc(100% - 84px - env(safe-area-inset-bottom,0px))}}#vid,#selfv{display:none}#call.cam #vid{display:block;width:100%;flex:1;min-height:0;object-fit:cover;border-radius:22px;background:#000}#call.cam .chead .av,#call.cam .chead small{display:none}#call.selfcam #selfv{display:block;position:absolute;top:56px;left:14px;width:96px;height:130px;object-fit:cover;border-radius:14px;border:2px solid #fff8;transform:scaleX(-1);z-index:2}#gl{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}#gl span{padding:8px 14px;border-radius:20px;background:#ffffff14;opacity:.55}#gl span.in{opacity:1;background:#30d15844}#pick{position:absolute;inset:0;z-index:50;background:#000c;display:grid;place-items:center;direction:rtl}#pick>div{width:84%;max-height:75%;display:flex;flex-direction:column;gap:8px;background:#1c1c1e;color:#fff;border-radius:24px;padding:16px}#pick section{overflow:auto;min-height:0}#pick label{display:flex;gap:10px;align-items:center;padding:12px 0;border-bottom:1px solid #ffffff17}#pick button{border:0;border-radius:14px;padding:12px;color:#fff;background:#ffffff1f}#pick #pkok{background:#30d158}#call.on.isle{display:none!important}#phone:has(#call.on:not(.isle)) #homebar,#phone:has(#sw) #homebar{z-index:26}#isle{display:none;position:absolute;top:7px;left:50%;transform:translateX(-50%);z-index:28;width:min(64%,250px);height:36px;padding:0 6px 0 10px;border-radius:22px;background:#000;color:#fff;align-items:center;gap:8px;direction:rtl;box-shadow:0 6px 18px #000a;cursor:pointer;animation:isl .3s cubic-bezier(.2,1.4,.4,1)}#isle.call,#isle.dl,#isle.music{display:flex}#isle i{font-style:normal}#isle b{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#isle span{font-size:13px;color:#30d158;direction:ltr}#isle button{width:26px;height:26px;border:0;border-radius:50%;padding:0;background:#ff3b30;color:#fff;font-size:12px}@keyframes isl{from{width:90px;opacity:.4}}#sw{position:absolute;inset:0;z-index:24;background:#000c;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;color:#aaa;direction:rtl}.swrow{display:flex;gap:16px;overflow-x:auto;width:100%;padding:60px 20% 10px;scroll-snap-type:x mandatory}.swc{flex:0 0 78%;scroll-snap-align:center;cursor:pointer;transition:transform .15s}.swc b{display:flex;align-items:center;gap:8px;color:#fff;margin-bottom:8px}.swc b i{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--c)}.swc b svg{width:18px;height:18px}.swc>div{height:min(52vh,420px);border-radius:28px;background:linear-gradient(160deg,var(--c),#0a0d16 75%);display:grid;place-items:center}.swc>div i{font-style:normal}.swc svg{width:28px;height:28px;fill:none;stroke:#fff;stroke-width:1.6}.swc>div svg{width:76px;height:76px}#sw .swc,#sw .swc *{touch-action:pan-x}#homebar{cursor:grab;transition:transform .15s}#homebar,#homebar:before{touch-action:none}#homebar:before{content:"";position:absolute;inset:-18px -50px -8px}
 #maint,#notif{display:none;position:absolute}#maint.on{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;inset:0;z-index:4;background:#05080f;text-align:center;padding:30px}#notif.on{display:block;top:44px;left:12px;right:12px;z-index:29;background:#2c2c2eee;border-radius:22px;padding:14px;animation:drop .3s}@keyframes drop{from{transform:translateY(-120%)}}
 #win[data-app^="سناب"] #nav{background:#000;color:#fff}#win[data-app="سناب chat"] #body,#win[data-app="سناب محادثة"] #body{background:#fff;color:#111}#win[data-app="سناب محادثة"] #nav{background:#fff;color:#111}#win[data-app="سناب محادثة"] .post,#win[data-app="سناب محادثة"] .post.mine{background:none;color:#111;border-radius:0;border-right:3px solid #0eadff;align-self:stretch;max-width:100%}#win[data-app="سناب محادثة"] .post.mine{border-color:#f23c57}#win[data-app="سناب محادثة"] .who{display:flex;color:#0eadff}#win[data-app="سناب محادثة"] .mine .who{color:#f23c57}#win[data-app="سناب محادثة"] .av{display:none}#win[data-app="سناب محادثة"] .composer{background:#fff}#win[data-app="سناب محادثة"] .composer input{background:#eee;color:#111}
 #win[data-app="سناب cam"] video{border-radius:24px}#win[data-app="سناب cam"] #shot{width:82px;height:82px;background:transparent;border:6px solid #fff}
