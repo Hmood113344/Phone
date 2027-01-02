@@ -1802,8 +1802,7 @@ function ssoPage(msg, home) {
     home = home || '/to-flash';
     return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>بنك فلاش</title></head>
 <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a1628;color:#e2e8f0;font-family:Tahoma,Arial,sans-serif;text-align:center;padding:20px;">
-<div><div style="font-size:48px;">🏦</div><p style="font-size:18px;line-height:1.9;max-width:420px;">${msg}</p>
-<a href="${home}" style="display:inline-block;margin-top:14px;background:#3b82f6;color:#fff;text-decoration:none;padding:12px 28px;border-radius:10px;font-weight:bold;">↩️ الرجوع لفلاش</a></div></body></html>`;
+<div><div style="font-size:48px;">🏦</div><p style="font-size:18px;line-height:1.9;max-width:420px;">${msg}</p></div></body></html>`;
 }
 app.get('/sso', async (req, res) => {
     const sp = (m) => ssoPage(m, flashHome(req));
@@ -5060,23 +5059,18 @@ app.use(async (req, res) => {
     <div id="maintenance-screen" style="display:none; text-align:center; padding:10rem 2rem;">
         <h1 style="font-size:3rem; color:#ef4444; margin-bottom:1rem;">🚨 البنك مغلق للصيانة</h1>
         <p style="color:#94a3b8; font-size:1.2rem; margin-bottom:2rem;">يقوم فريق الإدارة العليا حالياً بتحديث النظام. يرجى العودة لاحقاً.</p>
-        <button class="login-btn" onclick="location.href='${FLASH_HOME}'">↩️ الرجوع لفلاش</button>
     </div>
 
     <div id="not-member-screen" style="display:none; text-align:center; padding:10rem 2rem;">
         <h1 style="font-size:3rem; color:#ef4444; margin-bottom:1rem;">🚫 غير مصرح بالدخول</h1>
         <p style="color:#94a3b8; font-size:1.2rem; margin-bottom:2rem;">هذا البنك مخصص لمنسوبي فلاش فقط. ادخل عن طريق زر «🏦 بنك فلاش» داخل تطبيق فلاش.</p>
-        <button class="login-btn" onclick="location.href=(window.BANK_BASE||'')+'/logout'">↩️ الرجوع لفلاش</button>
     </div>
 
     <div id="login-screen" style="display:none;">
         <div style="text-align:center; padding: 8rem 2rem;">
             <div style="width:84px;height:84px;margin:0 auto 14px;"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="bnkLogoLogin" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient></defs><path fill="url(#bnkLogoLogin)" d="M50 6 L92 30 H8 Z M16 38 h14 v38 h-14 Z M43 38 h14 v38 h-14 Z M70 38 h14 v38 h-14 Z M8 82 H92 V94 H8 Z"/></svg></div><h1 style="font-size:3.5rem; font-weight:900; background: linear-gradient(90deg,#3b82f6,#60a5fa,#93c5fd); -webkit-background-clip:text; -webkit-text-fill-color:transparent; margin-bottom:1rem;">بنك فلاش</h1>
             <p style="color:#64748b; margin-bottom:2rem; font-size:1.1rem;">Flash Bank — النظام المصرفي الرسمي</p>
-            <p style="color:#94a3b8; margin-bottom:1.6rem; font-size:1rem; line-height:1.9;">الدخول للبنك يتم من داخل تطبيق فلاش.<br>افتح فلاش واضغط زر <b style="color:#fde047;">🏦 بنك فلاش</b> وبيفتح لك حسابك تلقائياً.</p>
-            <button class="login-btn" style="padding:1rem 2.5rem; font-size:1.1rem; border-radius:12px;" onclick="location.href='${FLASH_HOME}'">
-                ↩️ الذهاب إلى فلاش
-            </button>
+            <p style="color:#94a3b8; margin-bottom:1.6rem; font-size:1rem; line-height:1.9;">الدخول للبنك يتم من جوال فلاش.<br>افتح تطبيق <b style="color:#fde047;">البنك</b> من الجوال.</p>
         </div>
     </div>
 
@@ -5094,8 +5088,6 @@ app.use(async (req, res) => {
                 <li><button onclick="goPage('history')" id="nav-history">📜 كشف حساب</button></li>
                 <li><button onclick="goPage('notifications')" id="nav-notifications">🔔 <span id="notif-count"></span>إشعارات</button></li>
                 <li><button onclick="goPage('cards')" id="nav-cards">💳 بطاقاتي</button></li>
-                <li><button onclick="goPage('shop')" id="nav-shop">🛒 المتجر</button></li>
-                <li><button onclick="tmOpen()">💳 تمارا</button></li>
                 <li><button onclick="openSupportModal()" id="nav-support">🎧 خدمة العملاء</button></li>
             </ul>
             <div id="auth-section"></div>
@@ -5111,8 +5103,6 @@ app.use(async (req, res) => {
             <button onclick="mobileGoPage('history')" id="mnav-history">📜 كشف حساب</button>
             <button onclick="mobileGoPage('notifications')" id="mnav-notifications">🔔 <span id="mnav-notif-count"></span>إشعارات</button>
             <button onclick="mobileGoPage('cards')" id="mnav-cards">💳 بطاقاتي</button>
-            <button onclick="mobileGoPage('shop')" id="mnav-shop">🛒 المتجر</button>
-            <button onclick="closeMobileMenu(); tmOpen()">💳 تمارا</button>
             <button onclick="openSupportModal(); closeMobileMenu()">🎧 خدمة العملاء</button>
         </div>
 
@@ -6018,7 +6008,6 @@ app.use(async (req, res) => {
             document.getElementById('main-site').style.display = 'block';
             document.getElementById('auth-section').innerHTML = \`
                 <span class="nav-user">👤 \${currentUser.username}</span>
-                <button class="nav-back" onclick="location.href=(window.BANK_BASE||'')+'/logout'">↩️ فلاش</button>
                 <button class="hamburger-btn" id="hamburger-btn" onclick="toggleMobileMenu()">☰</button>
             \`;
             applyRoleUI();
@@ -6026,7 +6015,31 @@ app.use(async (req, res) => {
             loadNotifCount();
             startUserPolling();
             if (window.bkOwnerInit) bkOwnerInit();
+            bkPhoneApp();
             if (['staff','management','admin','super_admin'].includes(currentRole)) startAdminPolling();
+        }
+
+        // المتجر وتمارا تطبيقات مستقلة في جوال فلاش (اسم الإطار يحدد التطبيق)
+        function bkPhoneApp() {
+            var app = window.name;
+            var css = document.createElement('style');
+            css.textContent = app === 'bk-shop'
+                ? '.nav-links,.hamburger-btn,#mobile-menu,#admin-fab-btn,#adminModal .tabs-container,footer{display:none!important}'
+                : app === 'bk-tamara' ? '#tm header .x{display:none!important}' : '#atab-shop{display:none!important}';
+            document.head.appendChild(css);
+            if (app === 'bk-tamara') return window.tmOpen();
+            if (app !== 'bk-shop') return;
+            goPage('shop');
+            if (currentRole !== 'super_admin') return;
+            var btn = document.createElement('button');
+            btn.className = 'btn btn-blue'; btn.style.cssText = 'width:100%;margin-bottom:12px';
+            btn.textContent = '⚙️ إدارة المتجر';
+            btn.onclick = function () {
+                document.getElementById('adminModal').style.display = 'block';
+                switchAdminTab('shop');
+                document.getElementById('admin-panel-title').textContent = 'إدارة المتجر 🛒';
+            };
+            document.getElementById('page-shop').prepend(btn);
         }
 
         async function loadDashboard() {
