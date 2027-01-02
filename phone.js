@@ -108,7 +108,7 @@ app.post("/api/flashlogin", wrap(async (q, r) => {
   if (u) { await col("users").updateOne({ _id: u._id }, { $set: { name: txt(f.name, 24), rank: f.rank, unit: f.unit } }); u.name = txt(f.name, 24); }
   else {
     if (((await col("cfg").findOne({ _id: "apps" })) || {}).noreg) return r.status(403).json({ error: "التسجيل مقفل حالياً" });
-    u = { _id: String(rnd(6)), fuid: f.uid, key: crypto.randomBytes(24).toString("hex"), name: txt(f.name, 24), rank: f.rank, unit: f.unit, civil: "10" + rnd(8), dark: String(rnd(6)), bal: 5000, tx: [{ t: "منحة المواطن", v: 5000 }] };
+    u = { _id: String(rnd(6)), fuid: f.uid, key: crypto.randomBytes(24).toString("hex"), name: txt(f.name, 24), rank: f.rank, unit: f.unit, civil: "10" + rnd(8), dark: String(rnd(6)) };
     await col("users").insertOne(u);
   }
   if (u.banned) return r.status(403).json({ error: "حسابك موقوف من الإدارة" });
@@ -453,7 +453,7 @@ app.post("/api/mail/:id", express.json(), auth, safe(async q => {
 }));
 
 const cyRole = async q => { const f = await flashMe(q) || {}; return { lead: f.cy || "", member: !!f.cy || f.unit === "الأمن السيبراني" }; };
-app.post(["/api/ch/:ch", "/api/call", "/api/transfer"], auth, wrap2(async (q, r, next) => {
+app.post(["/api/ch/:ch", "/api/call"], auth, wrap2(async (q, r, next) => {
   const isCall = q.path === "/api/call";
   if (q.me.frozen > Date.now() && (!isCall || q.body.offer)) return r.status(403).json({ error: "حسابك مجمد من الأمن السيبراني: " + q.me.frozenWhy });
   if (q.path.startsWith("/api/ch/") && q.me.muted > Date.now()) return r.status(403).json({ error: "أنت مكتوم من الأمن السيبراني" });
@@ -463,7 +463,6 @@ app.post(["/api/ch/:ch", "/api/call", "/api/transfer"], auth, wrap2(async (q, r,
     cyText(q.me.name, q.body.text);
     if (times.length === 6) cyFlag(q.me.name, "سبام", "6 رسائل خلال 20 ثانية");
   }
-  if (q.path === "/api/transfer") cyFlag(q.me.name, Number(q.body.amount) >= 10000 ? "حوالة مشبوهة" : "حوالة جوال", q.body.amount + " إلى " + q.body.civil);
   if (isCall && q.body.offer) {
     col("users").findOne({ _id: q.body.to }).then(u => cyFlag(q.me.name, "مكالمة", "اتصل على " + (u ? u.name : q.body.to))).catch(() => {});
     if (cyMany("call:" + q.me._id, 3, 60000)) cyFlag(q.me.name, "إزعاج مكالمات", "3 اتصالات خلال دقيقة");
@@ -682,7 +681,6 @@ app.post("/api/admin", wrap(async (q, r) => {
   if (act === "civil" && /^\d{10}$/.test(String(v)) && !(await col("users").findOne({ civil: String(v) }))) await col("users").updateOne({ _id: String(id) }, { $set: { civil: String(v) } });
   if (act === "maint") await setCfg({ maint: txt(v, 120) });
   if (act === "stats") return r.json({ users: await col("users").countDocuments({ fuid: { $exists: true } }), banned: await col("users").countDocuments({ banned: true }), msgs: await col("items").countDocuments({ ch: /^(dm|dark)_/ }), posts: await col("items").countDocuments({ ch: { $in: PUBLIC } }), calls: await col("calls").countDocuments(), live: calls.size, online: new Set(live.values()).size });
-  if (act === "sgift") { const n = Math.max(0, Math.floor(+v) || 0); await col("users").updateMany({ unit: String(id) }, { $inc: { bal: n }, $push: { tx: { t: "منحة القطاع", v: n } } }); }
   if (act === "noreg") await setCfg({ noreg: !!v });
   if (act === "notice") await setCfg({ notice: { text: txt(v, 160), to: String(id || ""), at: Date.now() } });
   if (act === "notice") {
@@ -692,10 +690,8 @@ app.post("/api/admin", wrap(async (q, r) => {
   if (act === "rename" && txt(v, 24)) await col("users").updateOne({ _id: String(id) }, { $set: { name: txt(v, 24) } });
   if (act === "deluser") { const i = String(id); await col("users").deleteOne({ _id: i }); await col("faces").deleteOne({ _id: i }); await col("items").deleteMany({ uid: i }); }
   if (act === "wipe" && PUBLIC.includes(id)) await col("items").deleteMany({ ch: id });
-  if (act === "gift") await col("users").updateMany({}, { $inc: { bal: Math.max(0, Math.floor(+v) || 0) }, $push: { tx: { t: "منحة من الإدارة", v: Math.max(0, Math.floor(+v) || 0) } } });
   if ((act === "sold" || act === "locked") && typeof id === "string") await col("cfg").updateOne({ _id: "apps" }, { [v ? "$addToSet" : "$pull"]: { [act]: id } }, { upsert: true });
-  if (act === "users") return r.json(await col("users").find({}, { projection: { email: 1, mil: 1, name: 1, civil: 1, bal: 1, banned: 1, pinCmd: 1, rank: 1, unit: 1 } }).limit(500).toArray());
-  if (act === "bal") await col("users").updateOne({ _id: String(id) }, { $set: { bal: Math.max(0, Math.floor(+v) || 0) } });
+  if (act === "users") return r.json(await col("users").find({}, { projection: { email: 1, mil: 1, name: 1, civil: 1, banned: 1, pinCmd: 1, rank: 1, unit: 1 } }).limit(500).toArray());
   if (act === "ban") await col("users").updateOne({ _id: String(id) }, { $set: { banned: !!v } });
   if (act === "msgs" || act === "posts") {
     const names = new Map((await col("users").find({}, { projection: { name: 1 } }).toArray()).map(u => [u._id, u.name]));
@@ -731,10 +727,6 @@ app.post("/api/ch/:ch", auth, wrap(async (q, r) => {
   if (!text && !img) return r.status(400).json({ error: "فاضي" });
   if (Date.now() - (last.get(q.me._id) || 0) < 1500) return r.status(429).json({ error: "شوي شوي" });
   last.set(q.me._id, Date.now());
-  if (ch.startsWith("dm_")) {
-    const paid = await col("users").updateOne({ _id: q.me._id, bal: { $gte: 1 } }, { $inc: { bal: -1 }, $push: { tx: { t: "رسالة نصية", v: -1 } } });
-    if (!paid.modifiedCount) return r.status(400).json({ error: "رصيدك ما يكفي للرسالة" });
-  }
   const dark = ch.startsWith("dark_");
   await col("items").insertOne({ ch, uid: dark ? "" : q.me._id, name: dark ? "مجهول #" + q.me.dark : q.me.name, text, img, likes: [], at: Date.now() });
   const dmTo = ch.startsWith("dm_") ? ch.split("_").slice(1).find(i => i !== q.me._id) : null;
@@ -903,15 +895,6 @@ app.post("/api/waset", auth, wrap(async (q, r) => {
   if (!q.me.wa) return r.status(403).json({ error: "فعّل واتساب أول" });
   const st = txt(q.body.st, 140), about = txt(q.body.about, 80), set = st ? { waSt: st, waStAt: Date.now() } : { waAbout: about };
   cyText(q.me.name, st || about); await col("users").updateOne({ _id: q.me._id }, { $set: set }); await spy(q.me, "wa_status_" + q.me._id, (st ? "حالة: " : "نبذة: ") + (st || about)); r.json({ ok: 1 });
-}));
-app.post("/api/transfer", auth, wrap(async (q, r) => {
-  const v = Math.floor(Number(q.body.amount)), to = await col("users").findOne({ civil: txt(q.body.civil, 12) });
-  if (!to || to._id === q.me._id || !(v > 0)) return r.status(400).json({ error: "تأكد من المدني والمبلغ" });
-  const res = await col("users").updateOne({ _id: q.me._id, bal: { $gte: v } }, { $inc: { bal: -v }, $push: { tx: { t: "تحويل إلى " + to.name, v: -v } } });
-  if (!res.modifiedCount) return r.status(400).json({ error: "رصيدك ما يكفي" });
-  await col("users").updateOne({ _id: to._id }, { $inc: { bal: v }, $push: { tx: { t: "حوالة من " + q.me.name, v } } });
-  push(to._id, { t: "money", text: "وصلتك حوالة " + v + "$ من " + q.me.name }); realPush(to._id, "🏛️ بنك فلاش", "وصلتك حوالة من " + q.me.name).catch(() => {});
-  r.json({ ok: 1 });
 }));
 // 🚨 الإنذار الأحمر
 let alarm = { text: "", until: 0 };
@@ -1119,13 +1102,6 @@ function client() {
     };
     $("#q").oninput = draw; $("#cadd").onclick = () => contactForm(contacts); draw();
   }
-  async function bank() {
-    me = { ...me, ...(await api("me")) };
-    open("بنك فلاش", `<div class="vcard"><small>بنك فلاش</small><i class="chip"></i><h1>$${me.bal.toLocaleString("en")}</h1><div class="row"><span>${esc(me.name)}</span><span dir="ltr">FL •• ${me._id}</span></div></div><div class="acts"><button id="t">↗<small>تحويل</small></button><button id="cp">⧉<small>نسخ المدني</small></button><button id="rf">⟳<small>تحديث</small></button></div><h3>العمليات</h3>` + me.tx.slice(-30).reverse().map(x => `<div class="row item"><i class="dot ${x.v > 0 ? "in" : "out"}">${x.v > 0 ? "↓" : "↑"}</i><b>${esc(x.t)}</b><span class="${x.v > 0 ? "in" : "out"}" dir="ltr">${x.v > 0 ? "+" : ""}${x.v}$</span></div>`).join(""));
-    $("#t").onclick = async () => { const f = await form("حوالة جديدة", [["مدني المستلم"], ["المبلغ", "number"]], "تحويل"); if (f) { await api("transfer", { civil: f[0], amount: f[1] }); toast("تم التحويل ✅"); bank(); } };
-    $("#cp").onclick = () => navigator.clipboard.writeText(me.civil).then(() => toast("انتسخ " + me.civil));
-    $("#rf").onclick = bank;
-  }
   function jahez() {
     const MENU = [["🍔", "برجر فلاش", 25], ["🍕", "بيتزا", 40], ["🌯", "شاورما", 12], ["🍗", "بروستد", 30], ["☕", "قهوة", 15], ["🥤", "مشروب", 6]], cart = {};
     open("جاهز", `<div class="hero">وش تشتهي اليوم؟</div><div class="menu">${MENU.map((m, i) => `<button data-m="${i}"><span>${m[0]}</span><b>${m[1]}</b><small>${m[2]}$</small></button>`).join("")}</div><button id="od" class="wide">السلة فاضية</button><button id="all" class="wide">طلبات الحي</button>`);
@@ -1330,7 +1306,7 @@ function client() {
   }
   const info = (t, v) => `<div class="sr"><span>${t}</span><small>${esc(v)}</small></div>`;
   function accountPage() {
-    page("حسابي العسكري", `<div class="mid"><i class="av big">${esc(me.name[0])}</i></div>` + box(info("الاسم", me.name) + info("الرتبة", me.rank || "عسكري") + info("القطاع", me.unit || "غير محدد") + info("الرقم العسكري", me.civil) + info("رقم الجوال", me.num || "—") + info("الرصيد", me.bal + "$")));
+    page("حسابي العسكري", `<div class="mid"><i class="av big">${esc(me.name[0])}</i></div>` + box(info("الاسم", me.name) + info("الرتبة", me.rank || "عسكري") + info("القطاع", me.unit || "غير محدد") + info("الرقم العسكري", me.civil) + info("رقم الجوال", me.num || "—")));
   }
   function notePage() {
     page("الإشعارات", box(row("np", "🔔", "#ff3b30", "تفعيل إشعارات جهازك") + tog("mn", "تنبيه الرسائل داخل الجوال", on("msgn", "1"))));
@@ -1695,7 +1671,7 @@ function client() {
     if (e.t === "call") { phRefresh().catch(() => {}); return poll(); }
     if (e.t === "cy") return cyFresh();
     if (e.t === "sync") return sync();
-    if (e.t === "money") return notify("🏛️ بنك فلاش", e.text, bank);
+    if (e.t === "money") return notify("🏛️ بنك فلاش", e.text, () => openSite("البنك", "/go/bank", "bk-bank"));
     if (cur && cur.ch === e.ch && $("#lock").className === "off") return cur.load().catch(() => {});
     if (e.name && pref("msgn", "1") === "1") { const locked = $("#lock").className !== "off"; notify("💬 " + e.name, locked ? "رسالة جديدة" : e.text, () => feed(e.name, e.ch, true)); }
   };
@@ -2369,13 +2345,13 @@ function client() {
   async function admin() {
     if (!me.admin) return toast("لكبار المسؤولين فقط");
     const A = (act, id, v) => api("admin", { act, id, v }), time = t => new Date(t).toLocaleString("ar-SA-u-ca-gregory", { hour12: true });
-    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["money","💰","الأموال"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"],["music","🔊","الأصوات"],["staff","🎧","توظيف الدعم"]];
+    const P = [["home","📊","الرئيسية"],["users","👥","العساكر"],["units","🏢","القطاعات"],["apps","🧩","التطبيقات"],["msgs","💬","الرسائل"],["calls","📞","المكالمات"],["posts","📰","المنشورات"],["notice","📣","الإشعارات"],["alarm","🚨","الإنذار"],["sec","🔒","الأمان"],["sys","⚙️","النظام"],["logs","📜","اللوق"],["music","🔊","الأصوات"],["staff","🎧","توظيف الدعم"]];
     const LOG = { sold: "سولد اوت", locked: "قفل تطبيق", bal: "تعديل رصيد", ban: "إيقاف عضو", del: "حذف منشور", alarm: "إنذار", maint: "صيانة", noreg: "التسجيل", notice: "إشعار", gift: "منحة للكل", sgift: "منحة قطاع", wipe: "مسح قناة", deluser: "حذف عضو", setpin: "تعيين رمز", civil: "تغيير رقم" };
     const btn = (label, a, id, v, cls) => `<button class="${cls || ""}" data-a="${a}" data-id="${esc(id || "")}" data-v="${v || ""}">${label}</button>`;
     const ask_ = (label, k, id, cls) => `<button class="${cls || ""}" data-do="${k}" data-id="${esc(id || "")}">${label}</button>`;
     const empty = "<p class='dim'>ما فيه شي</p>", stat = (n, l) => `<div class="stat"><b>${n}</b><small>${l}</small></div>`;
     let users = [], q = "";
-    const card = u => `<div class="mcard"><div class="row"><i class="av big">${esc((u.email || u.name)[0])}</i><div class="grow"><b><bdi>${esc(u.email || u.name)}</bdi></b><small>${esc(u.rank || "—")} • ${esc(u.unit || "بدون قطاع")}</small><small>الرقم ${u.civil} • ${u.bal}$</small>${u.pinCmd && u.pinCmd.v ? `<small>🔒 رمز الجوال: ${esc(u.pinCmd.v)}</small>` : ""}</div><span class="tag ${u.banned ? "bad" : ""}">${u.banned ? "موقوف" : "نشط"}</span></div><div class="acts2">${ask_("💰 الرصيد", "bal", u._id)}${ask_("🔢 الرقم", "civil", u._id)}${ask_("🔑 رمز", "setpin", u._id)}${ask_("📣 إشعار", "notice", u._id)}${btn(u.banned ? "✅ فك" : "⛔ إيقاف", "ban", u._id, u.banned ? "" : 1)}${btn("🗑️ حذف", "deluser", u._id, "", "red")}</div></div>`;
+    const card = u => `<div class="mcard"><div class="row"><i class="av big">${esc((u.email || u.name)[0])}</i><div class="grow"><b><bdi>${esc(u.email || u.name)}</bdi></b><small>${esc(u.rank || "—")} • ${esc(u.unit || "بدون قطاع")}</small><small>الرقم ${u.civil}</small>${u.pinCmd && u.pinCmd.v ? `<small>🔒 رمز الجوال: ${esc(u.pinCmd.v)}</small>` : ""}</div><span class="tag ${u.banned ? "bad" : ""}">${u.banned ? "موقوف" : "نشط"}</span></div><div class="acts2">${ask_("🔢 الرقم", "civil", u._id)}${ask_("🔑 رمز", "setpin", u._id)}${ask_("📣 إشعار", "notice", u._id)}${btn(u.banned ? "✅ فك" : "⛔ إيقاف", "ban", u._id, u.banned ? "" : 1)}${btn("🗑️ حذف", "deluser", u._id, "", "red")}</div></div>`;
     const show = async page => {
       const need = { home: "stats", users: "users", units: "users", money: "users", sec: "users", apps: "apps", sys: "apps", msgs: "msgs", posts: "posts", calls: "calls", logs: "logs", staff: "staff" }[page];
       const list = page === "music" ? await api("songs") : [];
@@ -2387,7 +2363,7 @@ function client() {
       const units = [...new Set(users.map(u => u.unit).filter(Boolean))];
       if (page === "home") box.innerHTML = `<div class="stats">${stat(d.users, "عسكري")}${stat(d.online, "متصل الآن")}${stat(d.live, "مكالمة جارية")}${stat(d.calls, "مكالمة")}${stat(d.msgs, "رسالة")}${stat(d.posts, "منشور")}${stat(d.banned, "موقوف")}</div><div class="tiles">${P.slice(1).map(p => `<button data-n="${p[0]}"><span>${p[1]}</span>${p[2]}</button>`).join("")}</div>`;
       if (page === "users") { box.innerHTML = `<input id="sq" placeholder="🔎 ابحث بالبريد أو الرقم أو القطاع"><div id="ul"></div>`; const draw = () => { $("#ul").innerHTML = users.filter(u => `${u.name} ${u.email || ""} ${u.civil} ${u.unit || ""}`.includes(q)).map(u => card(u)).join("") || empty; bind(page); }; $("#sq").value = q; $("#sq").oninput = e => { q = e.target.value; draw(); }; draw(); }
-      if (page === "units") box.innerHTML = units.map(n => `<div class="mcard"><b>🏢 ${esc(n)}</b><small>${users.filter(u => u.unit === n).map(u => esc(u.name)).join("، ")}</small><div class="acts2">${ask_("📣 إشعار للقطاع", "notice", "u:" + n)}${ask_("💰 منحة للقطاع", "sgift", n)}</div></div>`).join("") || empty;
+      if (page === "units") box.innerHTML = units.map(n => `<div class="mcard"><b>🏢 ${esc(n)}</b><small>${users.filter(u => u.unit === n).map(u => esc(u.name)).join("، ")}</small><div class="acts2">${ask_("📣 إشعار للقطاع", "notice", "u:" + n)}</div></div>`).join("") || empty;
       if (page === "apps") box.innerHTML = [...BASE, ...DOCK, ...EXTRA].map(a => `<div class="mcard row"><span class="app">${icon(a)}</span><b class="grow">${a[0]}</b>${btn("سولد اوت", "sold", a[0], d.sold.includes(a[0]) ? "" : 1, d.sold.includes(a[0]) ? "red" : "")}${btn("قفل", "locked", a[0], d.locked.includes(a[0]) ? "" : 1, d.locked.includes(a[0]) ? "red" : "")}</div>`).join("");
       const av = n => `<i class="av">${esc(String(n || "؟")[0])}</i>`;
       if (page === "msgs" || page === "posts") {
@@ -2413,14 +2389,13 @@ function client() {
       }
       if (page === "notice") box.innerHTML = `<div class="mcard"><p>الإشعار يطلع إجباري بالجوال، ولازم العضو يضغط «اطلعت».</p><div class="acts2">${ask_("📣 إشعار للجميع", "notice", "")}</div></div>`;
       if (page === "alarm") box.innerHTML = `<div class="mcard">${ask_("🚨 إطلاق الإنذار الأحمر", "alarm", "", "wide red")}</div>`;
-      if (page === "money") box.innerHTML = `<div class="stats">${stat(users.reduce((t, u) => t + u.bal, 0) + "$", "مجموع أرصدة الجوال")}</div><div class="mcard">${ask_("💰 منحة للجميع", "gift", "", "wide")}</div>` + [...users].sort((a, b) => b.bal - a.bal).slice(0, 20).map(u => `<div class="mcard row"><b class="grow">${esc(u.name)}</b><span>${u.bal}$</span>${ask_("تعديل", "bal", u._id)}</div>`).join("");
       if (page === "sec") box.innerHTML = `<h3>الموقوفين</h3>${users.filter(u => u.banned).map(card).join("") || empty}<h3>رموز عينتها الإدارة</h3>${users.filter(u => u.pinCmd && u.pinCmd.v).map(u => `<div class="mcard row"><b class="grow"><bdi>${esc(u.email || u.name)}</bdi></b><span>${u.pinCmd.v}</span></div>`).join("") || empty}`;
       if (page === "sys") box.innerHTML = `<div class="mcard">الموقع: <b>${d.maint ? "🔴 صيانة" : "🟢 شغال"}</b><div class="acts2">${ask_("إغلاق للصيانة", "maint")}${btn("فتح الموقع", "maint")}${btn(d.noreg ? "فتح التسجيل" : "إيقاف التسجيل", "noreg", "", d.noreg ? "" : 1)}</div></div><div class="mcard">مسح المنشورات<div class="acts2">${[["x","إكس"],["tiktok","تيك توك"],["snap","سناب"],["jahez","جاهز"],["haraj","حراج"]].map(c => btn(c[1], "wipe", c[0], "", "red")).join("")}</div></div>`;
       if (page === "logs") box.innerHTML = d.map(x => `<div class="log"><i></i><div><b>${LOG[x.act] || esc(x.act)}</b><small>بواسطة ${esc(x.by)} • ${time(x.at)}</small><small>${esc(x.id)} ${esc(x.v)}</small></div></div>`).join("") || empty;
       $("#ax").onclick = () => adm.className = "";
       bind(page);
     };
-    const ASK = { maint: "رسالة الصيانة", notice: "نص الإشعار", alarm: "نص الإنذار", gift: "مبلغ المنحة", sgift: "مبلغ المنحة", bal: "الرصيد الجديد", setpin: "رمز جديد 4 أرقام (0 للحذف)", civil: "رقم جديد 10 أرقام" };
+    const ASK = { maint: "رسالة الصيانة", notice: "نص الإشعار", alarm: "نص الإنذار", setpin: "رمز جديد 4 أرقام (0 للحذف)", civil: "رقم جديد 10 أرقام" };
     function bind(page) {
       const adm = $("#adm");
       adm.querySelectorAll("[data-n]").forEach(b => b.onclick = () => show(b.dataset.n));
