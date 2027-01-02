@@ -91,6 +91,13 @@ app.use("/api", wrap2(async (q, r, next) => {
   const u = await col("users").findOne({ key: String(q.get("x-key") || "") });
   u && await isBoss(q) ? next() : r.status(503).json({ error: "🛠️ " + c.maint });
 }));
+// أي تغيير بالموقع ينبعث فوراً لأجهزة الأمن السيبراني
+const cyFans = new Set(); let cyWait = null;
+const cyBump = () => { if (cyWait) return; cyWait = setTimeout(() => { cyWait = null; cyFans.forEach(uid => push(uid, { t: "cy" })); }, 400); };
+app.use("/api", (q, r, next) => {
+  if (q.method === "POST" && q.path !== "/push") r.on("finish", () => { if (r.statusCode < 400 && !(q.path === "/cy/do" && ["offer", "answer"].includes((q.body || {}).act))) cyBump(); });
+  next();
+});
 app.post("/api/flashlogin", wrap(async (q, r) => {
   if (q.get("x-ph") !== "1") return r.status(403).json({ error: "ممنوع" });
   const f = await flashMe(q);
@@ -214,7 +221,7 @@ app.get("/api/users", auth, wrap(async (q, r) => r.json(await col("users").find(
 // ===================== الأمن السيبراني =====================
 const BAD = ["كل زق", "كل تبن", "كل خرا", "زق", "تبن", "يلعن", "حيوان", "كلب", "حمار", "وصخ", "خنيث", "قحبه", "شرموط", "منيوك", "كس امك"];
 const cyNorm = s => " " + String(s || "").replace(/[\u064B-\u0652ـ]/g, "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/(.)\1{2,}/g, "$1").replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
-const cyFlag = (name, type, text) => col("cyflags").insertOne({ name, type, text: String(text).slice(0, 300), at: Date.now() }).catch(() => {});
+const cyFlag = (name, type, text) => col("cyflags").insertOne({ name, type, text: String(text).slice(0, 300), at: Date.now() }).then(() => cyBump()).catch(() => {});
 const cySpam = new Map(), cySig = new Map(), cyCount = new Map();
 // مطابقة حتى لو لزق بالكلمة حرف (ياكلب، كلبك)، والكلمات القوية تنمسك بأي مكان
 const CY_ANY = ["يلعن", "شرموط", "منيوك", "قحب", "خنيث", " كس امك"];
@@ -451,6 +458,7 @@ const cyLive = () => [...calls].filter(([, c]) => c.answer).map(([to, c]) => ({ 
 
 app.get("/api/cy/me", auth, wrap(async (q, r) => {
   const me = await cyRole(q);
+  me.member ? cyFans.add(q.me._id) : cyFans.delete(q.me._id);
   r.json({ ...me, alerts: await col("cyalerts").find({ sentAt: { $gt: Date.now() - 600000 }, to: q.me._id }).toArray() });
 }));
 // ===== صفحات الأمن السيبراني الجديدة =====
@@ -491,7 +499,7 @@ app.get("/api/cy/data", auth, wrap(async (q, r) => {
   const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
   const all = (n, f = {}) => col(n).find(f).sort({ at: -1 }).limit(50).toArray();
   const users = await col("users").find({}, { projection: { name: 1, rank: 1, unit: 1, duty: 1 } }).toArray();
-  r.json({ me, users, msgs: await all("items"), sent: await col("cyalerts").find({ sentAt: { $ne: null } }).sort({ sentAt: -1 }).limit(30).toArray(), ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await all("cyreports"), cases: await all("cycases"), log: await all("cylog") });
+  r.json({ me, users, msgs: (await all("items")).map(x => ({ ...x, img: x.img ? 1 : "" })), sent: await col("cyalerts").find({ sentAt: { $ne: null } }).sort({ sentAt: -1 }).limit(30).toArray(), ready: CY_READY.map(x => x.slice(0, 2)), calls: cyLive().filter(c => !c.ids.includes(q.me._id)), pending: await all("cyalerts", { sentAt: null, at: { $gt: Date.now() - 36e5 } }), flags: await all("cyflags"), reports: await col("cyreports").find({}, { projection: { evidence: 0 } }).sort({ at: -1 }).limit(50).toArray(), cases: await all("cycases"), log: await all("cylog") });
 }));
 app.get("/api/cy/wa", auth, wrap(async (q, r) => {
   const me = await cyRole(q); if (!me.member) return r.status(403).json({ error: "للأمن السيبراني فقط" });
@@ -716,7 +724,7 @@ app.post("/api/wa/:id", auth, wrap(async (q, r) => {
   if (Date.now() - (last.get(q.me._id) || 0) < 1000) return r.status(429).json({ error: "شوي شوي" });
   last.set(q.me._id, Date.now());
   await col("items").insertOne({ ch: waCh(q.me._id, to._id), uid: q.me._id, name: q.me.name, text, img: "", likes: [], at: Date.now() });
-  cyText(q.me.name, text); push(to._id, { t: "wa", from: q.me._id, name: q.me.name, text }); r.json({ ok: 1 });
+  cyText(q.me.name, text); realPush(to._id, "واتساب · " + q.me.name, text).catch(() => {}); push(to._id, { t: "wa", from: q.me._id, name: q.me.name, text }); r.json({ ok: 1 });
 }));
 const spy = (m, ch, text) => col("items").insertOne({ ch, uid: m._id, name: m.name, text, img: "", likes: [], at: Date.now() });
 const book = async me => {
@@ -773,7 +781,7 @@ app.post("/api/g/:u", auth, wrap(async (q, r) => {
   await col("groups").replaceOne({ _id: u }, g, { upsert: true });
   if (say) {
     await col("items").insertOne({ ch: "wa_grp_" + u, uid: q.me._id, name: q.me.name, text: say, urgent: a === "urgent", img: "", likes: [], at: Date.now() });
-    for (const m of await col("users").find({ unit: u }).toArray()) if (m._id !== q.me._id && !g.kicked.includes(m._id)) push(m._id, { t: "wa", from: "g:" + u, name: u, text: say });
+    for (const m of await col("users").find({ unit: u }).toArray()) if (m._id !== q.me._id && !g.kicked.includes(m._id)) { push(m._id, { t: "wa", from: "g:" + u, name: u, text: say }); realPush(m._id, "واتساب · " + u, q.me.name + ": " + say).catch(() => {}); }
   }
   r.json({ ok: 1 });
 }));
@@ -828,7 +836,7 @@ app.post("/api/pg/:id", auth, wrap(async (q, r) => {
   await col("pgroups").replaceOne({ _id: id }, g);
   if (say) {
     await col("items").insertOne({ ch: "wa_pg_" + id, uid: q.me._id, name: q.me.name, text: say, img: "", likes: [], at: Date.now() });
-    for (const m of g.members) if (m !== q.me._id && !g.kicked.includes(m)) push(m, { t: "wa", from: "pg:" + id, name: g.name, text: say });
+    for (const m of g.members) if (m !== q.me._id && !g.kicked.includes(m)) { push(m, { t: "wa", from: "pg:" + id, name: g.name, text: say }); realPush(m, "واتساب · " + g.name, q.me.name + ": " + say).catch(() => {}); }
   }
   r.json({ ok: 1 });
 }));
@@ -856,7 +864,7 @@ app.post("/api/transfer", auth, wrap(async (q, r) => {
   const res = await col("users").updateOne({ _id: q.me._id, bal: { $gte: v } }, { $inc: { bal: -v }, $push: { tx: { t: "تحويل إلى " + to.name, v: -v } } });
   if (!res.modifiedCount) return r.status(400).json({ error: "رصيدك ما يكفي" });
   await col("users").updateOne({ _id: to._id }, { $inc: { bal: v }, $push: { tx: { t: "حوالة من " + q.me.name, v } } });
-  push(to._id, { t: "money", text: "وصلتك حوالة " + v + "$ من " + q.me.name });
+  push(to._id, { t: "money", text: "وصلتك حوالة " + v + "$ من " + q.me.name }); realPush(to._id, "🏛️ بنك فلاش", "وصلتك حوالة من " + q.me.name).catch(() => {});
   r.json({ ok: 1 });
 }));
 // 🚨 الإنذار الأحمر
@@ -886,7 +894,7 @@ app.post("/api/call", auth, wrap(async (q, r) => {
     if (!(q.me.sim > Date.now())) return r.status(402).json({ error: "ما عندك رصيد، اشترك من تطبيق شريحة MOI" });
     const cid = crypto.randomUUID();
     calls.set(u._id, { cid, from: me, name: q.me.name, toName: u.name, offer, at: Date.now() });
-    await col("calls").insertOne({ _id: cid, by: me, from: q.me.name, to: u.name, at: Date.now() });
+    await col("calls").insertOne({ _id: cid, by: me, toId: u._id, from: q.me.name, to: u.name, at: Date.now() });
     push(u._id, { t: "call" }); realPush(u._id, "📞 مكالمة واردة", q.me.name).catch(() => {}); return r.json({ id: cid });
   }
   let id = calls.has(me) ? me : String(to);
@@ -921,7 +929,7 @@ async function initPush() {
 }
 async function realPush(uid, title, body) {
   const u = await col("users").findOne({ _id: uid }); if (!vapid || !u || !u.sub) return console.log("push: ما فيه اشتراك للمستخدم " + uid);
-  await webpush.sendNotification(u.sub, JSON.stringify({ title, body }), { TTL: 3600, urgency: "high" }).catch(async e => {
+  await webpush.sendNotification(u.sub, JSON.stringify({ title, body }), { TTL: 86400, urgency: "high" }).catch(async e => {
     console.log("❌ push:", uid, e.statusCode || "", e.body || e.message);
     if (e.statusCode === 404 || e.statusCode === 410) await col("users").updateOne({ _id: uid }, { $unset: { sub: 1 } });
   });
@@ -1109,16 +1117,6 @@ function client() {
     else popup(`<div style="font-size:34px">💰</div><p>رصيد المكالمات</p><h2>${simLeft(me)}</h2><small>${me.sim > Date.now() ? "ينتهي " + new Date(me.sim).toLocaleDateString("ar-SA-u-ca-gregory") : "اشترك من تطبيق شريحة MOI"}</small>`);
     if ($("#popc")) $("#popc").onclick = copyNum;
   };
-  function dial() {
-    if (!$("#padcss")) document.head.insertAdjacentHTML("beforeend", `<style id="padcss">#win .dpad{--k:min(72px,9vh,22vw);max-width:320px;margin:0 auto;text-align:center}#win .dpad h1{direction:ltr;min-height:40px;margin:4px 0 10px;font-size:30px}#win .dpad .keys{display:grid;direction:ltr;grid-template-columns:repeat(3,var(--k));justify-content:center;gap:10px 18px}#win .dpad .keys button{width:var(--k);height:var(--k);min-height:0;aspect-ratio:auto;border-radius:50%;padding:0;font-size:26px}#win .dpad .act{display:flex;justify-content:center;gap:18px;margin-top:14px}#win .dpad .act button{width:auto;min-width:120px;margin:0;border:0;border-radius:30px;padding:12px 18px;color:#fff;background:#2c2c2e}#win .dpad .act #dl{background:#30d158}</style>`);
-    open("الهاتف", `<div class="dpad"><h1 id="n"></h1><div class="keys">${"123456789*0#".split("").map(k => `<button>${k}</button>`).join("")}</div><div class="act"><button id="del">⌫ مسح</button><button id="dl">📞 اتصال</button></div></div>`);
-    const n = $("#n"), go = async () => {
-      const v = n.textContent; if (!v) return;
-      try { if (v === "*150#" || v === "*166#") { n.textContent = ""; await ussd(v); } else await call(await api("num/" + encodeURIComponent(v))); } catch (e) { toast(e.message); }
-    };
-    document.querySelectorAll(".keys button").forEach(b => b.onclick = () => { n.textContent += b.textContent; if (n.textContent === "*150#" || n.textContent === "*166#") go(); });
-    $("#dl").onclick = go; $("#del").onclick = () => n.textContent = n.textContent.slice(0, -1);
-  }
   let waPeer = "", waName = "", waU = [];
   const waCss = () => { if (!$("#wacss")) document.head.insertAdjacentHTML("beforeend", `<style id="wacss">#win[data-app="واتساب"]{background:radial-gradient(circle at 85% 0,#15594a,#0b141a 55%)!important;color:#e9edef}.wa{min-height:100%;display:flex;flex-direction:column;direction:rtl}.wahd{display:flex;align-items:center;gap:10px}.wahd h2{margin:6px 0;flex:1;font-size:27px;background:linear-gradient(90deg,#7dffa9,#25d366,#34b7f1);-webkit-background-clip:text;color:transparent}.wahd button{border:0;background:#ffffff14;color:#fff;border-radius:50%;width:40px;height:40px;font-size:19px}.wamain{flex:1;padding-bottom:12px}.wanav{position:sticky;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);background:#111f27f2;border:1px solid #ffffff1a;border-radius:26px;padding:6px}.wanav button{border:0;background:none;color:#8696a0;border-radius:20px;padding:6px 0;font-size:12px}.wanav button b{display:block;font-size:20px}.wanav .on{background:#25d36626;color:#5dfc8a}.wai{width:100%;box-sizing:border-box;background:#1f2c34;border:1px solid #25d36655;border-radius:30px;color:#fff;padding:13px 16px;margin:6px 0;font-size:16px}.wab{width:100%;border:0;border-radius:30px;padding:14px;font-weight:700;color:#04140c;background:linear-gradient(90deg,#5dfc8a,#25d366)}.wah{text-align:center;padding:30px 10px}.wah i,.waa{display:grid;place-items:center;flex:none;font-style:normal;background:linear-gradient(135deg,#5dfc8a,#128c7e)}.wah i{width:96px;height:96px;margin:auto;border-radius:30px;font-size:52px;box-shadow:0 0 50px #25d36688}.waa{width:50px;height:50px;border-radius:50%;font-size:22px;font-weight:700}.waa.ring{outline:3px solid #25d366;outline-offset:2px}.war{display:flex;gap:12px;align-items:center;padding:11px;margin-bottom:8px;border-radius:20px;background:#ffffff0d;border:1px solid #ffffff0f}.war div{flex:1;min-width:0;text-align:right}.war p{margin:3px 0 0;color:#8696a0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.war small{color:#5dfc8a;font-size:11px}.war button{border:0;background:#25d36622;border-radius:50%;width:40px;height:40px}.wam{max-width:78%;width:fit-content;padding:9px 13px;border-radius:18px 18px 4px 18px;margin:6px 0;background:#202c33;overflow-wrap:anywhere}.wam.me{background:linear-gradient(135deg,#00806a,#005c4b);margin-right:auto;border-radius:18px 18px 18px 4px}.wam small{display:block;opacity:.6;font-size:10px}.wabar{position:sticky;bottom:0;display:flex;gap:8px;align-items:center}.wabar .wab{width:52px;flex:none}.watop{position:sticky;top:0;background:#111f27;border-radius:20px;padding:8px;z-index:2}</style>`); };
   const waAv = (u, ring) => `<span style="display:flex;border-radius:50%;${ring ? "outline:3px solid #25d366;outline-offset:2px" : ""}">${face(u, 50)}</span>`;
@@ -1186,10 +1184,6 @@ function client() {
       if (!members.length) return toast("اختر عضو وحد ع الأقل");
       try { const d = await api("pgroups", { name, members }); pgDraw(d.id); } catch (e) { toast(e.message || "ما قدر"); }
     };
-  }
-  async function callLog() {
-    const a = await api("calllog");
-    open("سجل المكالمات", a.map(c => `<div class="card row"><div><b>${c.by === me._id ? "↗️ " + esc(c.to) : "↙️ " + esc(c.from)}</b><p class="dim">${new Date(c.at).toLocaleDateString("ar-SA-u-ca-gregory")} · ${t12(new Date(c.at))}</p></div></div>`).join("") || `<p class="dim">ما فيه مكالمات</p>`);
   }
   async function wallet() {
     const m = await api("me"); me = { ...me, ...m };
@@ -1465,6 +1459,7 @@ function client() {
   const incoming = c => {
     const old = $("#inc"); if (old) old.remove();
     $("#phone").insertAdjacentHTML("beforeend", `<div id="inc"><i>${esc(c.name[0])}</i><p><b>${esc(c.name)}</b><small>${c.support ? "اتصال على الدعم الفني" : "مكالمة واردة"}</small></p><button id="ino">✕</button><button id="iyes">✓</button></div>`);
+    if ($("#cover")) $("#inc").classList.add("mid");
     $("#ino").onclick = () => hang(true);
   };
   const hang = tell => { const who = $("#call").className && !ringing && peer !== "support" ? $("#call h1") : null; if (who) { const nm = who.textContent, dur = ct ? $("#cs").textContent : "بدون رد"; api("me").then(m => popup(`<b>انتهت المكالمة</b><p>${esc(nm)}<br>المدة: ${esc(dur)}<br>رصيد المكالمات: ${simLeft(m)}</p>`)).catch(() => {}); } stopHold(); const inc = $("#inc"); if (inc) inc.remove(); clearInterval(ct); ct = null; if (tape && tape.state !== "inactive") tape.stop(); tape = null; if (tell) api("call", { to: peer, end: 1 }).catch(() => {}); if (pc) pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; ringing = false; $("#call").className = ""; };
@@ -1506,20 +1501,99 @@ function client() {
     }
     busy = false;
   }
-  async function phoneApp() {
-    const list = await api("contacts");
-    open("الاتصالات", `<input id="cq" placeholder="🔎 ابحث بالاسم"><div class="card row cl" id="sup"><b>🎧 إدارة الدعم الفني</b>📞</div>${list.map((u, i) => `<div class="card row cl" data-u="${i}"><b>${esc(u.name)}</b>📞</div>`).join("")}<button class="wide" id="nc">➕ جهة اتصال جديدة</button><button class="wide" id="kp">لوحة الأرقام</button>`);
-    $("#nc").onclick = () => contactForm(phoneApp);
-    $("#sup").onclick = support;
-    document.querySelectorAll("[data-u]").forEach(e => e.onclick = () => call(list[e.dataset.u]));
-    $("#cq").oninput = e => document.querySelectorAll(".cl").forEach(el => el.style.display = el.textContent.includes(e.target.value.trim()) ? "" : "none");
-    $("#kp").onclick = dial;
+  // ===== تطبيق الاتصالات: لوحة الأرقام / جهات الاتصال / السجل + بحث =====
+  const PH_IC = { pad: [5, 12, 19].flatMap(x => [4, 10, 16, 22].map(y => y < 22 || x === 12 ? `<circle cx="${x}" cy="${y}" r="2.300"/>` : "")).join(""), who: '<circle cx="12" cy="8" r="5"/><path d="M2 22c1-11 19-11 20 0z"/>', log: '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1.200 9.500 4 2.300-1.200 2-5.200-3V5.500h2.400z"/>', find: '<path fill="none" stroke="currentColor" stroke-width="2.600" stroke-linecap="round" d="M10.500 3.500a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM15.800 15.800 21 21"/>' };
+  const phIc = (n, size = 24) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor">${PH_IC[n]}</svg>`;
+  const phCss = () => { if (!$("#phcss")) document.head.insertAdjacentHTML("beforeend", `<style id="phcss">#win[data-app="الاتصالات"]{background:#000!important;color:#fff}#win[data-app="الاتصالات"] #nav{display:none}#win[data-app="الاتصالات"] #body{padding:0}
+.ph{min-height:100%;display:flex;flex-direction:column;direction:rtl}.phmain{flex:1;padding:14px 16px}.ph h2{font-size:32px;margin:4px 0 12px}.phhd{display:flex;justify-content:space-between;align-items:center}
+.phbar{position:sticky;bottom:0;display:flex;gap:10px;padding:8px 12px 12px;background:linear-gradient(transparent,#000 35%)}.phtabs{flex:1;display:grid;grid-template-columns:repeat(3,1fr);padding:4px;border-radius:40px}
+.phtabs,#win .ph .phbub,#win .ph .phfield,#win .ph .phround{background:#1f1f22e6;border:1px solid #ffffff24;box-shadow:inset 0 1px #ffffff1f,0 8px 24px #000a;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+#win .ph button{font-family:inherit;cursor:pointer}#win .ph .phtabs button{background:none;border:0;border-radius:34px;padding:7px 0 5px;color:#e5e5ea;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;font-weight:600}#win .ph .phtabs button.on{background:#ffffff1f;color:#0a84ff}
+#win .ph .phbub{flex:none;width:64px;height:64px;align-self:center;border-radius:50%;padding:0;display:grid;place-items:center;color:#fff}
+.phrow{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #ffffff17;cursor:pointer}.phrow .grow{flex:1;min-width:0}.phrow b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.phrow small{display:block;color:#8e8e93;font-size:13px}.phrow.miss b{color:#ff453a}
+#win .ph .phi{flex:none;width:34px;height:34px;border-radius:50%;padding:0;background:#1c1c1e;color:#0a84ff;border:0;font-size:16px}
+#win .ph .phround{min-width:40px;height:40px;border-radius:30px;padding:0 14px;color:#0a84ff;font-size:16px}
+.phseg{display:grid;grid-template-columns:1fr 1fr;background:#1c1c1e;border-radius:12px;padding:3px;margin-bottom:8px}#win .ph .phseg button{background:none;border:0;border-radius:10px;padding:7px;color:#fff;font-size:14px}#win .ph .phseg button.on{background:#48484a}
+.phfield{display:flex;align-items:center;gap:8px;flex:1;border-radius:30px;padding:0 16px;color:#8e8e93}#win .ph .phfield input{flex:1;min-width:0;margin:0;background:none;border:0;outline:0;padding:14px 0;color:#fff;font-size:17px}#win .ph .phfield button{background:#636366;border:0;border-radius:50%;width:20px;height:20px;padding:0;color:#000;font-size:11px}
+.phpad{--k:min(74px,9.500vh,21vw);display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}.phmain.pad{display:flex;flex-direction:column;justify-content:flex-end}
+.phpad h1{direction:ltr;min-height:44px;font-size:34px;font-weight:400;margin:0;white-space:nowrap;max-width:100%;overflow:hidden}.phpad p{min-height:20px;margin:0 0 10px;color:#0a84ff;font-size:14px}
+.phkeys{display:grid;direction:ltr;grid-template-columns:repeat(3,var(--k));gap:10px 22px}#win .ph .phkeys button{width:var(--k);height:var(--k);border-radius:50%;border:0;padding:0;background:#333336;color:#fff;font-size:30px;line-height:1}#win .ph .phkeys button:active{background:#636366}.phkeys small{display:block;font-size:9px;letter-spacing:2px;font-weight:700;min-height:11px}
+.phact{display:grid;direction:ltr;grid-template-columns:repeat(3,var(--k));gap:0 22px;margin-top:12px;align-items:center}#win .ph .phact #dl{grid-column:2;width:var(--k);height:var(--k);border-radius:50%;border:0;padding:0;background:#30d158;color:#fff;font-size:30px}#win .ph .phact #del{background:none;border:0;color:#aeaeb2;font-size:26px}</style>`); };
+  let phTab = "pad", phMissed = false, phNum = "", phData = { list: [], log: [] };
+  const phActive = () => $("#win").className === "on" && $("#win").dataset.app === "الاتصالات" && !!$(".ph");
+  const phLoad = async () => { const [list, log] = await Promise.all([api("contacts"), api("calllog")]); phData = { list: list.sort((a, b) => a.name.localeCompare(b.name, "ar")), log }; };
+  async function phoneApp(tab) {
+    phCss(); await phLoad(); phTab = typeof tab === "string" ? tab : "pad";
+    open("الاتصالات", `<div class="ph"><div class="phmain" id="phm"></div><div class="phbar" id="phb"></div></div>`);
+    phShow();
   }
+  const phBar = () => {
+    $("#phb").innerHTML = `<div class="phtabs">${[["pad", "لوحة الأرقام"], ["who", "جهات الاتصال"], ["log", "السجل"]].map(([k, t]) => `<button data-tab="${k}" class="${phTab === k ? "on" : ""}">${phIc(k)}${t}</button>`).join("")}</div><button class="phbub" id="phs" aria-label="بحث">${phIc("find", 28)}</button>`;
+    document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { phTab = b.dataset.tab; phShow(); });
+    $("#phs").onclick = phSearch;
+  };
+  const phWhen = at => { const d = new Date(at), now = new Date(); return d.toDateString() === now.toDateString() ? t12(d) : d.toLocaleDateString("ar-SA-u-ca-gregory", { day: "numeric", month: "short" }); };
+  const phEntry = c => {
+    const out = c.by === me._id, support = out && /الدعم الفني/.test(c.to), name = out ? c.to : c.from;
+    const found = phData.list.find(u => out ? (c.toId ? u._id === c.toId : u.name === c.to) : u._id === c.by);
+    const id = out ? c.toId || (found && found._id) : c.by;
+    return { out, support, name, missed: !out && !c.answered, target: id ? { _id: id, name } : null, at: c.at };
+  };
+  const phDial = x => x.support ? support() : x.target ? call(x.target) : toast("ما لقينا رقمه، دور عليه بالبحث");
+  const phContact = (u, i) => `<div class="phrow" data-c="${i}">${face(u, 42)}<div class="grow"><b>${esc(u.name)} ${u.fav ? "⭐" : ""}</b><small>${esc([u.tag, u.num].filter(Boolean).join(" · "))}</small></div><button class="phi" data-edit="${i}">ⓘ</button></div>`;
+  const phRecent = (x, i) => `<div class="phrow ${x.missed ? "miss" : ""}" data-r="${i}">${face({ name: x.name }, 42)}<div class="grow"><b>${esc(x.name)}</b><small>${x.missed ? "↙ فائتة" : x.out ? "↗ صادرة" : "↙ واردة"}</small></div><small>${phWhen(x.at)}</small></div>`;
+  const phSupport = `<div class="phrow" id="sup"><i style="display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;font-style:normal;font-size:20px;background:#1e3a8a">🎧</i><div class="grow"><b>إدارة الدعم الفني</b><small>اتصال مباشر</small></div></div>`;
+  const phBind = (list, recent) => {
+    document.querySelectorAll("#phm [data-c]").forEach(e => e.onclick = () => call(list[e.dataset.c]));
+    document.querySelectorAll("#phm [data-edit]").forEach(b => b.onclick = e => { e.stopPropagation(); contactForm(() => phoneApp("who"), list[b.dataset.edit]); });
+    document.querySelectorAll("#phm [data-r]").forEach(e => e.onclick = () => phDial(recent[e.dataset.r]));
+    if ($("#sup")) $("#sup").onclick = support;
+  };
+  function phShow() {
+    const m = $("#phm"); m.className = "phmain" + (phTab === "pad" ? " pad" : ""); phBar();
+    if (phTab === "pad") return phPad(m);
+    if (phTab === "who") {
+      const list = [...phData.list].sort((a, b) => !!b.fav - !!a.fav);
+      m.innerHTML = `<div class="phhd"><h2>جهات الاتصال</h2><button class="phround" id="nc">＋</button></div>${phSupport}${list.map(phContact).join("") || `<p class="dim">ما عندك جهات اتصال</p>`}`;
+      $("#nc").onclick = () => contactForm(() => phoneApp("who"));
+      return phBind(list, []);
+    }
+    const rows = phData.log.map(phEntry).filter(x => !phMissed || x.missed);
+    m.innerHTML = `<div class="phseg"><button data-f="0" class="${phMissed ? "" : "on"}">الكل</button><button data-f="1" class="${phMissed ? "on" : ""}">الفائتة</button></div><h2>سجل المكالمات</h2>${rows.map(phRecent).join("") || `<p class="dim">ما فيه مكالمات</p>`}`;
+    document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { phMissed = b.dataset.f === "1"; phShow(); });
+    phBind([], rows);
+  }
+  function phPad(m) {
+    const SUB = { 2: "ABC", 3: "DEF", 4: "GHI", 5: "JKL", 6: "MNO", 7: "PQRS", 8: "TUV", 9: "WXYZ", 0: "+" };
+    m.innerHTML = `<div class="phpad"><h1 id="n"></h1><p id="who"></p><div class="phkeys">${"123456789*0#".split("").map(k => `<button data-k="${k}">${k}<small>${SUB[k] || ""}</small></button>`).join("")}</div><div class="phact"><button id="dl">📞</button><button id="del">⌫</button></div></div>`;
+    const show = () => { $("#n").textContent = phNum; const u = phData.list.find(x => x.num && String(x.num) === phNum); $("#who").textContent = u ? u.name : ""; $("#del").style.visibility = phNum ? "visible" : "hidden"; };
+    const go = async () => {
+      const v = phNum; if (!v) return;
+      try { if (v === "*150#" || v === "*166#") { phNum = ""; show(); await ussd(v); } else await call(await api("num/" + encodeURIComponent(v))); } catch (e) {}
+    };
+    document.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { if (phNum.length >= 15) return; phNum += b.dataset.k; beep(700 + "123456789*0#".indexOf(b.dataset.k) * 40, .08); show(); if (phNum === "*150#" || phNum === "*166#") go(); });
+    $("#dl").onclick = go; $("#del").onclick = () => { phNum = phNum.slice(0, -1); show(); }; show();
+  }
+  function phSearch() {
+    const m = $("#phm"); m.className = "phmain"; $("#phb").innerHTML = "";
+    m.innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><label class="phfield">${phIc("find", 18)}<input id="cq" placeholder="بحث" autocomplete="off" enterkeyhint="search"><button id="cqx">✕</button></label><button class="phround" id="cqc">إلغاء</button></div><div id="cqr"></div>`;
+    const draw = () => {
+      const v = $("#cq").value.trim().toLowerCase(), hit = t => String(t || "").toLowerCase().includes(v);
+      const list = phData.list.filter(u => hit(u.name) || hit(u.num)), recent = v ? phData.log.map(phEntry).filter(x => hit(x.name)).slice(0, 10) : [];
+      const head = t => `<h4 style="color:#8e8e93;margin:12px 0 2px">${t}</h4>`;
+      $("#cqr").innerHTML = (!v || hit("إدارة الدعم الفني") ? phSupport : "") + (list.length ? head("جهات الاتصال") + list.map(phContact).join("") : "") + (recent.length ? head("السجل") + recent.map(phRecent).join("") : "") || `<p class="dim" style="text-align:center;margin-top:40px">ما فيه نتائج</p>`;
+      $("#cqx").style.visibility = v ? "visible" : "hidden";
+      phBind(list, recent);
+    };
+    $("#cq").oninput = draw; $("#cqx").onclick = e => { e.preventDefault(); $("#cq").value = ""; draw(); $("#cq").focus(); };
+    $("#cqc").onclick = phShow; draw(); $("#cq").focus();
+  }
+  const phRefresh = async () => { if (!phActive() || phTab !== "log" || $("#cq")) return; await phLoad(); if (phActive() && phTab === "log" && !$("#cq")) phShow(); };
   const poll = async () => {
     if (!me || polling) return; polling = true;
     try {
       const was = busy, c = await api("call");
-      if (c.in && !c.in.answer && !pc && !ringing && !ivr && pref("air", "0") !== "1") { ringing = true; peer = c.in.from; const offer = c.in.offer; incoming(c.in); $("#adm").className = ""; $("#iyes").onclick = async () => { $("#inc").remove(); try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } ringing = false; callUI(c.in.name, "جاري التوصيل..."); await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); } catch (e) { hang(true); } busy = false; }; }
+      if (c.in && !c.in.answer && !pc && !ringing && !ivr && pref("air", "0") !== "1") { wake(); ringing = true; peer = c.in.from; const offer = c.in.offer; incoming(c.in); $("#adm").className = ""; $("#iyes").onclick = async () => { $("#inc").remove(); try { busy = true; cid = ""; if (!await getMic()) { busy = false; return; } ringing = false; callUI(c.in.name, "جاري التوصيل..."); await makePeer(); await pc.setRemoteDescription(offer); await api("call", { answer: await ready(await pc.createAnswer()) }); } catch (e) { hang(true); } busy = false; }; }
       else if (c.out && c.out.answer && pc && !pc.remoteDescription) { stopHold(); await pc.setRemoteDescription(c.out.answer); $("#cs").textContent = "جاري التوصيل..."; }
       else if (ivr && pc && cid && !was && !busy && !c.out) { pc.close(); if (mic) mic.getTracks().forEach(t => t.stop()); pc = mic = null; cid = ""; say("ما أحد رد للحين"); }
       else if (!ivr && (pc || ringing) && !was && !busy && !c.in && !c.out) hang();
@@ -1555,10 +1629,19 @@ function client() {
     } catch (e) {}
     reBusy = false;
   }, 2500);
-  const alerts = (() => { try { return JSON.parse(localStorage.getItem("p_alerts") || "[]").map(a => ({ ...a, at: new Date(a.at) })); } catch (e) { return []; } })(); const saveN = () => { try { localStorage.setItem("p_alerts", JSON.stringify(alerts)); } catch (e) {} }; const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
+  const alerts = (() => { try { return JSON.parse(localStorage.getItem("p_alerts") || "[]").map(a => ({ ...a, at: new Date(a.at) })); } catch (e) { return []; } })(); const saveN = () => { try { localStorage.setItem("p_alerts", JSON.stringify(alerts)); } catch (e) {} }; const lockNotes = [];
+  // بشاشة القفل (قبل الرمز) الإشعارات تطلع بالنص
+  const paintLnt = () => {
+    clearLnt(); if (!lockNotes.length || !$("#cover")) return;
+    $("#lock").insertAdjacentHTML("beforeend", `<div id="lnt" style="position:absolute;left:14px;right:14px;top:52%;transform:translateY(-50%);max-height:46%;overflow:hidden;z-index:6;pointer-events:none;direction:rtl;text-align:right">${lockNotes.map(n => `<div style="background:#f2f2f7e8;color:#111;border-radius:22px;padding:12px 16px;margin-top:8px;box-shadow:0 10px 26px #0007;animation:zoom .25s"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(n.title)}</b><small style="color:#666;white-space:nowrap">${t12(n.at)}</small></div><div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${esc(n.text)}</div></div>`).join("")}</div>`);
+  };
+  // إذا الجوال طافي يشتغل على شاشة القفل
+  const wake = () => { if (!$("#off").className) return; $("#off").className = ""; lock(); };
+  const notify = (title, text, go) => { alerts.unshift({ title, text, go, at: new Date() }); alerts.splice(50); saveN(); if ($("#off").className || $("#lock").className !== "off") { lockNotes.unshift({ title, text, at: new Date() }); lockNotes.splice(4); wake(); if (navigator.vibrate) navigator.vibrate(200); if ($("#cover")) { beep(1000, .2); return paintLnt(); } } const b = $("#notif"); b.innerHTML = `<b>${esc(title)}</b><p>${esc(text)}</p>`; b.className = "on"; beep(1000, .2); clearTimeout(b.t); b.t = setTimeout(() => b.className = "", 5000); b.onclick = () => { b.className = ""; if (go && $("#lock").className === "off") go(); }; };
   const onEvent = e => {
     if (e.t === "wa") { if (waPeer === e.from && $("#win").dataset.app === "واتساب") e.from.startsWith("g:") ? gDraw(e.from.slice(2)) : e.from.startsWith("pg:") ? pgDraw(e.from.slice(3)) : waDraw(); else notify("واتساب · " + e.name, e.text, waApp); return; }
-    if (e.t === "call") return poll();
+    if (e.t === "call") { phRefresh().catch(() => {}); return poll(); }
+    if (e.t === "cy") return cyFresh();
     if (e.t === "sync") return sync();
     if (e.t === "money") return notify("🏛️ بنك فلاش", e.text, bank);
     if (cur && cur.ch === e.ch && $("#lock").className === "off") return cur.load().catch(() => {});
@@ -2011,7 +2094,7 @@ function client() {
     sel.after(box);
   };
   new MutationObserver(() => document.querySelectorAll("select:not([data-chip])").forEach(chipify)).observe(document.body, { childList: true, subtree: true });
-  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["واتساب", "", "#25d366", waApp], ["المحفظة", "", "#111827", wallet], ["الكاميرا", "", "#4b5563", camera], ["سجل المكالمات", "", "#16a34a", callLog], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
+  const BASE = [["فلاش", "", "#e8a820", () => location.href = window.FLASH_URL], ["ستور فلاش", "", "#0a84ff", store], ["الإعدادات", "", "#6b7280", settings], ["واتساب", "", "#25d366", waApp], ["المحفظة", "", "#111827", wallet], ["الكاميرا", "", "#4b5563", camera], ["الكاميرا", "", "#3f3f46", () => camera()], ["الصور", "", "#ec4899", photos], ["الجهات", "", "#0ea5e9", contacts], ["شريحة MOI", "", "#0f7a4a", simApp]];
   const EXTRA = [["متصفح فلاش", "", "#0ea5e9", () => browserApp()], ["بحث فلاش", "", "#eab308", () => searchApp()], ["بريد فلاش", "", "#ef4444", () => mailApp()], ["اختصارات فلاش", "", "#a855f7", () => shortcutsApp()], ["مجلس فلاش", "", "#5865f2", () => majlisApp()], ["يوتيوب", "", "#ff0033", youtube], ["الأصوات", "", "#fc3c5c", music], ["سناب", "", "#e6c200", () => snap()], ["تيك توك", "", "#111827", () => feed("تيك توك", "tiktok", true)], ["إكس", "", "#000", () => xApp()], ["حراج", "", "#0f766e", () => harajApp()], ["الثعبان", "", "#16a34a", snake], ["الرسام", "", "#c026d3", paint], ["المسجل", "", "#dc2626", recorder], ["الحاسبة", "", "#f97316", calc], ["الملاحظات", "", "#ca8a04", notes], ["الإيقاف", "", "#334155", watch]];
   // ===== ألعاب فلاش =====
   Object.assign(G, { "فلاش أركا": "M3 4h5v5H3zM10 4h5v5h-5zM17 4h4v5h-4zM6 19a1.5 1.5 0 1 0 .1 0M10 15a1.5 1.5 0 1 0 .1 0M14 12a1.5 1.5 0 1 0 .1 0", "حرب الفضاء": "M12 2c4 3 5 9 3 14H9C7 11 8 5 12 2zM9 13l-4 5h4M15 13l4 5h-4M12 8v2", "مطاردة الرياض": "M5 17V11l2-5h10l2 5v6zM5 11h14M8 17v3M16 17v3M8 14h.1M16 14h.1", "كاسر الطوب": "M3 5h8v4H3zM13 5h8v4h-8zM12 14a1.5 1.5 0 1 0 .1 0M7 20h10", "2048": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" });
@@ -2408,7 +2491,7 @@ function client() {
     l.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:18px;padding:0 24px;text-align:center"><div style="font-size:60px">🔒</div><h1 style="font-size:22px">حسابك تحت التحقيق السيبراني</h1><p class="dim">ما تقدر تستخدم الجوال حالياً لين ما ينتهي التحقيق</p><button id="togo" style="background:#b45309;color:#fff;border:none;border-radius:14px;padding:14px 28px;font-weight:700;font-size:15px">🔗 الدخول لروم التحقيق</button></div>`;
     $("#togo").onclick = () => location.href = "/go/flash";
   }
-  function enter() { sessionStorage.setItem("open", "1"); if (me && me.locked) return investLock(); $("#lock").className = "off"; home(); apply(); listen(); needPush(); }
+  function enter() { lockNotes.length = 0; sessionStorage.setItem("open", "1"); if (me && me.locked) return investLock(); $("#lock").className = "off"; home(); apply(); listen(); needPush(); }
   const pinPad = title => new Promise(done => {
     const m = $("#modal"); let t = "";
     m.innerHTML = `<div class="pin"><h3>${esc(title)}</h3><p id="pd" dir="ltr">○ ○ ○ ○</p><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","✕","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>`; m.className = "on";
@@ -2453,16 +2536,18 @@ function client() {
   }
   function lock() { sessionStorage.removeItem("open");
     close(); hang(!!pc);
+    // نستقبل الإشعارات والمكالمات حتى قبل فتح القفل
+    if (key) { api("me").then(m => { me = me || m; listen(); }).catch(() => {}); }
     if (key) api("me").then(m => { if (applyPin(m) && $("#lock").className !== "off") lock(); }).catch(() => {});
     const l = $("#lock"), pin = pref("pin", ""); let typed = "";
     l.className = ""; l.innerHTML = `<h1>${t12(new Date())}</h1><p id="dots2" dir="${pin ? "ltr" : "rtl"}">${pin ? "○ ○ ○ ○" : "اضغط للفتح"}</p>${pin ? `<div class="pin"><div class="pgrid" dir="ltr">${["1","2","3","4","5","6","7","8","9","مسح","0","⌫"].map(k => `<button>${k}</button>`).join("")}</div></div>` : '<button id="in">فتح الجوال</button>'}${pref("facev", "") ? '<button id="fid">🙂 بصمة الوجه</button>' : ""}`;
-    if (alerts.length) l.insertAdjacentHTML("beforeend", `<div id="lnt" style="position:absolute;left:8%;right:8%;bottom:70px;z-index:5;pointer-events:none;direction:rtl">${alerts.slice(0, 3).map(n => `<div style="background:#ffffffd9;color:#111;border-radius:18px;padding:8px 14px;margin-top:6px"><b>${esc(n.title)}</b><div>${esc(n.text)}</div></div>`).join("")}</div>`);
     const cover = document.createElement("div"); let y0 = 0;
-    cover.style.cssText = "position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:90px 0 50px;background:linear-gradient(#0b1f4d,#05070f);color:#fff;touch-action:none";
+    cover.id = "cover"; cover.style.cssText = "position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:90px 0 50px;background:linear-gradient(#0b1f4d,#05070f);color:#fff;touch-action:none";
     cover.innerHTML = `<h1 style="font-size:72px">${t12(new Date())}</h1><p>︿<br>ارفع للفتح</p>`;
     cover.onpointerdown = e => y0 = e.clientY;
-    cover.onpointerup = e => { if (y0 - e.clientY < 60) return; clearLnt(); cover.remove(); if (!pin) $("#in").click(); };
-    l.appendChild(cover);
+    cover.onpointerup = e => { if (y0 - e.clientY < 60) return; clearLnt(); cover.remove(); if ($("#inc")) $("#inc").classList.remove("mid"); if (!pin) $("#in").click(); };
+    l.appendChild(cover); paintLnt();
+    if ($("#inc")) $("#inc").classList.add("mid");
     if (!pin) $("#in").onclick = async () => {
       clearLnt();
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
@@ -2583,12 +2668,36 @@ function client() {
     step1();
   }
   BASE.push(["بلاغ سيبراني", "", "#ef4444", () => reportHub()]);
+  let cyView = "main", cySeen = "", cyBusyF = false, cyAgain = false, cyQuiet = false, cyFill = null;
+  const cyOpen = () => $("#win").className === "on" && $("#win").dataset.app === "الأمن السيبراني";
+  // تحديث فوري بدون ما يضيع البحث أو مكان التمرير
+  async function cyFresh() {
+    if (!cyOpen()) return;
+    if (cyBusyF) { cyAgain = true; return; }
+    cyBusyF = true;
+    try {
+      if (cyView === "main") {
+        const tab = cyTab, data = await api("cy/data"), x = CY_X.includes(tab) ? await api("cy/x") : null, sig = JSON.stringify([data, x]);
+        if (cyOpen() && cyView === "main" && tab === cyTab && sig !== cySeen) {
+          cySeen = sig; cyD = data;
+          const top = $("#body").scrollTop, ids = ["cym", "cyq"].filter(i => $("#" + i)), keep = ids.map(i => ({ i, v: $("#" + i).value, f: document.activeElement === $("#" + i), a: $("#" + i).selectionStart }));
+          cyQuiet = true; cyDraw(x); cyQuiet = false;
+          keep.forEach(k => { const e = $("#" + k.i); if (!e) return; e.value = k.v; if (e.oninput) e.oninput({ target: e }); if (k.f) { e.focus(); e.setSelectionRange(k.a, k.a); } });
+          $("#body").scrollTop = top;
+        }
+      } else if (cyFill) await cyFill();
+    } catch (e) {}
+    cyBusyF = false;
+    if (cyAgain) { cyAgain = false; cyFresh(); }
+  }
+  setInterval(cyFresh, 15000); // احتياط لو انقطع البث
+  const CY_X = ["الكلمات", "العقوبات", "المراقبة", "الأموال", "الرصد", "المكالمات"];
   const cyCard = (html, btns = []) => {
     const c = document.createElement("div"); c.style.cssText = "background:linear-gradient(180deg,#fff,#fbf8f0);color:#0f172a;border-radius:22px;padding:16px;margin-top:12px;border:1px solid #e8c36a66;border-right:5px solid #d4a63a;box-shadow:0 10px 26px #0b1f4d1f;white-space:pre-wrap;line-height:1.8"; c.innerHTML = html;
     if (btns.length) { const row = document.createElement("div"); row.style.cssText = "display:flex;gap:8px;margin-top:12px"; btns.forEach(([t, f]) => { const b = document.createElement("button"); b.textContent = t; b.style.cssText = cyGrad + ";flex:1;padding:12px;border-radius:14px;font-weight:800;box-shadow:0 6px 14px #1d4ed840"; b.onclick = f; row.appendChild(b); }); c.appendChild(row); }
-    $("#cyl").appendChild(c); c.animate([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: 300, easing: "ease-out" }); return c;
+    $("#cyl").appendChild(c); if (!cyQuiet) c.animate([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: 300, easing: "ease-out" }); return c;
   };
-  async function cyLoad() { cyD = await api("cy/data"); cyDraw(); }
+  async function cyLoad() { cyD = await api("cy/data"); cySeen = ""; cyDraw(); }
   function cyStatus() {
     const cs = $("#cs"); if (!cs) return;
     const list = Object.values(cyPeers).map(x => x.state);
@@ -2605,27 +2714,34 @@ function client() {
   function cyWaHome() {
     waCss();
     open("الأمن السيبراني", `<div class="wa"><div class="wahd"><button id="cwback">›</button><h2>واتساب المراقب</h2></div><div id="cwlist" class="wamain"><p class="wah">جاري التحميل...</p></div></div>`);
-    $("#cwback").onclick = cyDraw;
-    api("cy/wa").then(list => {
-      if (!$("#cwlist")) return;
+    $("#cwback").onclick = () => cyDraw();
+    cyView = "sub";
+    let seenSig = "";
+    const fill = () => api("cy/wa").then(list => {
+      if (!$("#cwlist") || seenSig === (seenSig = JSON.stringify(list))) return;
       const grp = list.filter(t => t.kind === "grp"), pg = list.filter(t => t.kind === "pg"), dm = list.filter(t => t.kind === "dm");
       const row = t => `<div class="war" data-cw="${esc(t.ch)}">👥 <div><b>${esc(t.label)}</b><p>${esc(t.last)}</p></div><small>${t12(new Date(t.at))}</small></div>`;
       const sec = (title, arr) => !arr.length ? "" : `<h4 style="color:#a27c22;margin:14px 0 4px">${title}</h4>` + arr.map(row).join("");
       $("#cwlist").innerHTML = (sec("🔒 محادثات بين شخصين", dm) + sec("🏢 قروبات القطاعات", grp) + sec("👥 قروبات خاصة", pg)) || `<p class="wah">ما فيه محادثات</p>`;
       document.querySelectorAll("[data-cw]").forEach(e => e.onclick = () => cyWaThread(e.dataset.cw, (list.find(t => t.ch === e.dataset.cw) || {}).label || ""));
     }).catch(e => toast(e.message));
+    cyFill = fill; fill();
   }
   function cyWaThread(ch, label) {
     waCss();
     open("الأمن السيبراني", `<div class="wa"><div class="wahd watop"><button id="cwback2">›</button><h2>${esc(label)}</h2></div><div id="cwmsgs" class="wamain"><p class="wah">جاري التحميل...</p></div></div>`);
     $("#cwback2").onclick = cyWaHome;
-    api("cy/wa/" + encodeURIComponent(ch)).then(a => {
-      if (!$("#cwmsgs")) return;
+    cyView = "sub";
+    let seenSig = "";
+    const fill = () => api("cy/wa/" + encodeURIComponent(ch)).then(a => {
+      if (!$("#cwmsgs") || seenSig === (seenSig = JSON.stringify(a.map(x => x._id)))) return;
       $("#cwmsgs").innerHTML = a.reverse().map(x => `<div class="wam"><b style="font-size:12px;color:#7dffa9">${esc(x.name)}</b><br>${esc(x.text || (x.img ? "📷 صورة" : ""))}<small>${t12(new Date(x.at))}</small></div>`).join("") || "<p class='wah'>ما فيه رسائل</p>";
     }).catch(e => toast(e.message));
+    cyFill = fill; fill();
   }
-  function cyDraw() {
+  function cyDraw(ready) {
     if ($("#win").dataset.app !== "الأمن السيبراني") return;
+    cyView = "main"; cyFill = null;
     const d = cyD, name = id => (d.users.find(u => u._id === id) || {}).name || "", when = a => new Date(a).toLocaleString("ar-SA");
     $("#body").innerHTML = `<div style="background:radial-gradient(circle at 50% 0,#dbe7ff,#f6f3ea 60%);color:#0f172a;min-height:100%;padding:12px;border-radius:24px;direction:rtl">
       <div style="${cyGrad};border-radius:28px;padding:20px;box-shadow:0 16px 34px #0b1f4d55;position:relative;overflow:hidden">
@@ -2661,16 +2777,20 @@ function client() {
     if (cyTab === "بحث") {
       cyCard(`<input id="cyq" placeholder="🔎 اسم العضو" style="${cyIn}">`);
       const rows = d.users.map(u => cyCard(`<b>${esc(u.name)}</b>`, [["📄 الملف", async () => {
-        const p = await api("cy/user/" + u._id);
+        let last = "";
+        const fill = async () => {
+        const p = await api("cy/user/" + u._id), sig = JSON.stringify(p);
+        if (!$("#cyl") || sig === last) return; last = sig;
         $("#cyl").innerHTML = "";
         cyCard(`<b>${esc(p.name)}</b> · ${esc(p.rank || "")} · ${esc(p.unit || "")}\n\nالسوابق:\n${esc(p.record.map(x => x.what).join("\n") || "لا يوجد")}\n\nمنشوراته العامة:\n${esc(p.posts.map(x => x.text).join("\n") || "لا يوجد")}`, [["🔒 إنذار / تجميد", () => form("🔒 إجراء", [["mins", "الإجراء", "select", [[0, "إنذار فقط"], [30, "تجميد نص ساعة"], [60, "تجميد ساعة"], [1440, "تجميد يوم"], [10080, "تجميد أسبوع"]]], ["why", "السبب", "area"]], "تنفيذ", v => ({ act: "punish", id: u._id, ...v }))]]);
+        };
+        cyView = "sub"; cyFill = fill; await fill();
       }]]));
       $("#cyq").oninput = e => rows.forEach(c => c.style.display = c.textContent.includes(e.target.value.trim()) ? "" : "none");
     }
-    const CY_X = ["الكلمات", "العقوبات", "المراقبة", "الأموال", "الرصد", "المكالمات"];
     if (CY_X.includes(cyTab)) {
       const at = cyTab, tk = ++cyTk;
-      api("cy/x").then(x => {
+      const paint = x => {
         if (tk !== cyTk || cyTab !== at) return;
         const act = async b => { try { await api("cy/x", b); toast("تم ✅"); cyDraw(); } catch (e) { toast(e.message); } };
         const flag = f => cyCard(`<b style="color:#dc2626">${esc(f.type)}</b> · ${esc(f.name)}\n${esc(f.text)}\n<small>${when(f.at)}</small>`);
@@ -2690,7 +2810,8 @@ function client() {
           [...new Set(x.flags.map(f => f.type))].reduce((a, t, i) => (i % 3 ? a[a.length - 1].push(t) : a.push([t]), a), [["الكل"]]).forEach(g => cyCard("فلتر", g.map(t => [t, () => { cyType = t; cyDraw(); }])));
           x.flags.filter(f => cyType === "الكل" || f.type === cyType).slice(0, 80).forEach(flag);
         }
-      }).catch(e => toast(e.message));
+      };
+      if (ready) paint(ready); else api("cy/x").then(paint).catch(e => toast(e.message));
     }
     if (cyTab === "اللوق") d.log.forEach(x => cyCard(`<b>${esc(x.by)}</b>\n${esc(x.what)} ${esc(name(x.target))}\n<small>${when(x.at)}</small>`));
   }
@@ -2698,6 +2819,7 @@ function client() {
   const cyWav = (() => { const R = 16000, n = R, b = new Uint8Array(44 + n), v = new DataView(b.buffer), s = (o, t) => [...t].forEach((c, i) => b[o + i] = c.charCodeAt(0)); s(0, "RIFF"); v.setUint32(4, 36 + n, true); s(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, R, true); v.setUint32(28, R, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); s(36, "data"); v.setUint32(40, n, true); for (let i = 0; i < n; i++) { let y = 0; [1047, 1319, 1568].forEach((f, k) => { const t = i / R - k * .13; if (t >= 0) y += Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 7) * Math.min(1, t * 300); }); b[44 + i] = 128 + 60 * Math.max(-2, Math.min(2, y)); } return new Audio(URL.createObjectURL(new Blob([b], { type: "audio/wav" }))); })();
   document.addEventListener("click", () => { cyWav.muted = true; cyWav.play().then(() => { cyWav.pause(); cyWav.currentTime = 0; cyWav.muted = false; }).catch(() => cyWav.muted = false); }, { once: true });
   function cyBanner(a) {
+    wake();
     alerts.unshift({ title: "⚠️ تحذير الأمن السيبراني", text: a.ar, at: new Date(a.sentAt) }); saveN();
     // يطلعه من الكتابة ومن اللعبة
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -2875,7 +2997,7 @@ html,body{touch-action:pan-x pan-y;overscroll-behavior:none;-webkit-touch-callou
 #inc i{flex:none;width:46px;height:46px;border-radius:50%;background:#555b66;display:grid;place-items:center;font-style:normal;font-size:21px}
 #inc p{flex:1;min-width:0;margin:0}#inc b,#inc small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#inc b{font-size:17px}#inc small{font-size:12px;color:#aaa}
 #phone #inc button{flex:none;width:48px!important;height:48px!important;margin:0!important;padding:0!important;border:0;border-radius:50%!important;color:#fff;font-size:22px;display:grid;place-items:center}
-#phone #inc #ino{background:#ff3b30!important}#phone #inc #iyes{background:#30c759!important}
+#inc.mid{top:42%}#phone #inc #ino{background:#ff3b30!important}#phone #inc #iyes{background:#30c759!important}
 #quran{display:flex;direction:rtl;align-items:center;gap:14px;width:100%;max-width:340px;box-sizing:border-box;margin:0 auto;padding:16px 18px;border-radius:24px;text-align:right;color:#fff;background:linear-gradient(135deg,#053b2a,#0f6b4a);border:1px solid #e8b84a;box-shadow:0 14px 34px #0009;animation:drop .4s}
 #bq{display:block;position:relative;width:100%;margin:0 0 14px;padding:22px 16px 18px;border:2px solid #e8b84a;border-radius:28px;text-align:center;color:#fff;background:radial-gradient(circle at 50% 0,#17805a,#06402d 55%,#021a13);box-shadow:0 0 0 5px #06402d,0 0 0 6px #e8b84a66,0 18px 40px #000b}#bq small{position:absolute;top:10px;right:14px;font-size:11px;color:#f5d27a}#bq span{display:block;font-size:30px;color:#f5d27a}#bq b{display:block;font-size:28px;margin:4px 0;color:#fff;text-shadow:0 0 18px #e8b84a99}#bq i{display:block;font-style:normal;font-size:14px;color:#cfe9dd}#bq em{display:inline-grid;place-items:center;width:58px;height:58px;margin-top:12px;border-radius:50%;font-style:normal;font-size:22px;color:#111;background:linear-gradient(145deg,#ffe29a,#c9951f)}#bq.on{animation:bqg 2s infinite alternate}@keyframes bqg{to{box-shadow:0 0 0 5px #06402d,0 0 0 6px #e8b84a,0 0 34px #e8b84a88}}
 #quran i{font-style:normal;font-size:34px}#quran b{display:block;font-size:17px;color:#f5d27a}#quran small{display:block;margin-top:4px;font-size:13px;color:#fff}#quran em{display:inline-grid;place-items:center;width:26px;height:26px;margin:0 3px;border-radius:50%;background:#e8b84a;color:#111;font-style:normal;font-weight:800}
